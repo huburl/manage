@@ -84,7 +84,7 @@ function drawHeroQr() {
   if (!host.childElementCount) {
     try {
       const out = renderQrSvg(shortUrl("xK4p9a"), {
-        dotStyle: "rounded", eyeFrame: "rounded", eyeBall: "rounded", fg: "#16233b", eyeColor: "#1f4fe0", margin: 0,
+        dotStyle: "rounded", eyeFrame: "rounded", eyeBall: "rounded", fg: "#17183b", eyeColor: "#2b2fd1", margin: 0,
       }).svg;
       const parsed = new DOMParser().parseFromString(out, "image/svg+xml").documentElement;
       host.setAttribute("viewBox", parsed.getAttribute("viewBox") || "0 0 100 100");
@@ -212,13 +212,17 @@ function openSidebar() {
   $("#sidebar").classList.add("open");
   $("#sidebar-backdrop").hidden = false;
   $("#btn-menu").setAttribute("aria-expanded", "true");
+  $("#btn-folders")?.setAttribute("aria-expanded", "true");
 }
 function closeSidebar() {
   $("#sidebar").classList.remove("open");
   $("#sidebar-backdrop").hidden = true;
   $("#btn-menu").setAttribute("aria-expanded", "false");
+  $("#btn-folders")?.setAttribute("aria-expanded", "false");
 }
 $("#btn-menu").addEventListener("click", () => ($("#sidebar").classList.contains("open") ? closeSidebar() : openSidebar()));
+// Onglet « Dossiers » de la barre du bas (mobile) : ouvre la même barre latérale
+$("#btn-folders")?.addEventListener("click", () => ($("#sidebar").classList.contains("open") ? closeSidebar() : openSidebar()));
 $("#sidebar-backdrop").addEventListener("click", closeSidebar);
 
 // Menu utilisateur

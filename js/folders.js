@@ -3,7 +3,7 @@ import { doc, onSnapshot, setDoc, serverTimestamp } from "https://www.gstatic.co
 import { db } from "./firebase.js";
 import { randomId } from "./utils.js";
 
-export const FOLDER_COLORS = ["#1f4fe0", "#6b3fa0", "#1e8a5a", "#c2352b", "#b7791f", "#0f7b8a", "#5b6573"];
+export const FOLDER_COLORS = ["#2b2fd1", "#c2185b", "#1e8a5a", "#c2352b", "#b7791f", "#0f7b8a", "#5b6573"];
 export const MAX_FOLDERS = 100;
 
 export function watchFolders(uid, callback, onError) {
