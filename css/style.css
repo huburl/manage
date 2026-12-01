@@ -353,7 +353,7 @@ legend { font-weight: 650; padding: 0; margin-bottom: 0.5rem; }
 
 .tabbar {
   position: fixed; z-index: 30; left: 0; right: 0; bottom: 0;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   height: calc(var(--tabbar) + env(safe-area-inset-bottom, 0)); padding-bottom: env(safe-area-inset-bottom, 0);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -803,3 +803,25 @@ dialog::backdrop { background: rgb(15 20 28 / 45%); }
 @media (max-width: 720px) {
   #view-links .list-tools .btn-primary { background: var(--surface); color: var(--link); border-color: var(--link); }
 }
+
+/* ---------- QR codes Wi-Fi ---------- */
+.wifi-form { max-width: 720px; margin-bottom: 1.75rem; }
+.pwd-input { display: flex; gap: 0.4rem; }
+.pwd-input input { flex: 1; min-width: 0; font-family: var(--mono); }
+.pwd-input .btn { flex: none; border: 1px solid var(--line); }
+.wifi-warnings { list-style: none; padding: 0; margin: 0.4rem 0 0.8rem; display: grid; gap: 0.35rem; font-size: 0.85rem; }
+.wifi-warnings:empty { display: none; }
+.wifi-warnings li { padding: 0.4rem 0.6rem 0.4rem 1.7rem; border-radius: 6px; background: var(--surface-2); position: relative; }
+.wifi-warnings li::before { content: "!"; position: absolute; left: 0.65rem; top: 0.4rem; font-weight: 700; color: var(--warn); }
+.wifi-privacy {
+  display: flex; gap: 0.6rem; align-items: flex-start; margin: 0 0 1rem; padding: 0.7rem 0.85rem;
+  border-left: 3px solid var(--link); background: var(--link-soft); border-radius: 0 var(--radius) var(--radius) 0;
+  font-size: 0.86rem; max-width: 70ch;
+}
+.wifi-privacy svg { flex: none; margin-top: 1px; color: var(--link); }
+.wifi-form .row-btns { align-items: center; }
+.wifi-form .row-btns .check { margin: 0 0.4rem; }
+.wifi-designer { border-top: 1px solid var(--line); padding-top: 1.5rem; }
+.qrd-empty { color: var(--ink-2); font-size: 0.88rem; text-align: center; max-width: 22ch; margin: 0; }
+.wifi-form .row2 { grid-template-columns: minmax(0, 1fr); gap: 0 1rem; }
+@media (min-width: 600px) { .wifi-form .row2 { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }

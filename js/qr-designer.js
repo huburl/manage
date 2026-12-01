@@ -17,8 +17,29 @@ const choice = (name, value, options) => `
     ${options.map(([v, label]) => `<button type="button" role="radio" data-value="${v}" aria-checked="${v === value}">${label}</button>`).join("")}
   </div>`;
 
-export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
-  let cfg = normalizeQr({ ...DEFAULT_QR, trackScans: true });
+/**
+ * Options :
+ * - getText(track)  : texte à encoder (null ou "" = rien à afficher, voir emptyText) ;
+ * - filename()      : nom de fichier des exports, sans extension ;
+ * - tracking        : affiche l'option « Compter les scans » (liens courts uniquement) ;
+ * - displayText(t)  : texte affiché sous l'aperçu (ex. contenu avec la clé masquée) ;
+ * - emptyText       : message quand getText ne renvoie rien ;
+ * - successText     : message d'une lecture réussie ;
+ * - presets         : modèles supplémentaires, ajoutés à ceux par défaut ;
+ * - defaults        : réglages de départ.
+ */
+export function createQrDesigner(root, {
+  getText,
+  filename = () => "qrcode",
+  tracking = true,
+  displayText = (t) => t,
+  emptyText = "Complétez le formulaire pour afficher le QR code.",
+  successText = "Lecture réussie : le code renvoie bien vers le lien court.",
+  presets: extraPresets = {},
+  defaults = {},
+} = {}) {
+  const presets = { ...PRESETS, ...extraPresets };
+  let cfg = normalizeQr({ ...DEFAULT_QR, trackScans: true, ...defaults });
   let lastRender = null;
 
   root.innerHTML = `
@@ -50,11 +71,11 @@ export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
       <fieldset>
         <legend>Modèles</legend>
         <div class="chips" data-ref="presets">
-          ${Object.keys(PRESETS).map((p) => `<button type="button" class="chip" data-preset="${p}">${p}</button>`).join("")}
+          ${Object.keys(presets).map((p) => `<button type="button" class="chip" data-preset="${p}">${p}</button>`).join("")}
         </div>
       </fieldset>
 
-      <fieldset>
+      <fieldset ${tracking ? "" : "hidden"}>
         <legend>Contenu</legend>
         <label class="check"><input type="checkbox" data-field="trackScans"> Compter les scans à part des clics</label>
         <p class="hint">Le QR pointe toujours vers le lien court : changer la destination ne demande pas de le réimprimer.</p>
@@ -174,11 +195,19 @@ export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
 
   function render() {
     const text = encodedText();
+    if (!text) {
+      lastRender = null;
+      ref("canvas").innerHTML = `<p class="qrd-empty">${escapeHtml(emptyText)}</p>`;
+      ref("encoded").textContent = "";
+      ref("checks").innerHTML = "";
+      return;
+    }
     try {
       lastRender = renderQrSvg(text, cfg);
       ref("canvas").innerHTML = lastRender.svg;
-      ref("encoded").textContent = text;
+      ref("encoded").textContent = displayText(text);
     } catch (err) {
+      lastRender = null;
       ref("canvas").innerHTML = `<p class="error">${escapeHtml(err.message)}</p>`;
     }
     ref("checks").innerHTML = readabilityChecks(cfg)
@@ -203,7 +232,7 @@ export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
     const preset = e.target.closest("[data-preset]");
     if (preset) {
       const keep = { logo: cfg.logo, logoSize: cfg.logoSize, logoPlate: cfg.logoPlate, trackScans: cfg.trackScans };
-      cfg = normalizeQr({ ...DEFAULT_QR, ...PRESETS[preset.dataset.preset], ...keep });
+      cfg = normalizeQr({ ...DEFAULT_QR, ...defaults, ...presets[preset.dataset.preset], ...keep });
       syncControls();
       render();
       return;
@@ -211,7 +240,7 @@ export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (!act) return;
     if (act === "logo-remove") { set("logo", ""); return; }
-    if (!lastRender) return;
+    if (!lastRender) { toast(emptyText, "error"); return; }
     const name = filename();
     try {
       if (act === "svg") exportSvg(lastRender, name);
@@ -231,10 +260,10 @@ export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
           li.textContent = "Ce navigateur ne sait pas décoder les QR codes : scannez l’aperçu avec votre téléphone.";
         } else if (res.ok) {
           li.dataset.level = "ok";
-          li.textContent = "Lecture réussie : le code renvoie bien vers le lien court.";
+          li.textContent = successText;
         } else {
           li.dataset.level = "bad";
-          li.textContent = res.value ? `Le code renvoie un autre contenu : ${res.value}` : "Lecture impossible : augmentez le contraste, réduisez le logo ou simplifiez la forme.";
+          li.textContent = res.value ? `Le code renvoie un autre contenu : ${displayText(res.value)}` : "Lecture impossible : augmentez le contraste, réduisez le logo ou simplifiez la forme.";
         }
         checks.prepend(li);
       }
@@ -277,6 +306,10 @@ export function createQrDesigner(root, { getText, filename = () => "qrcode" }) {
     },
     getConfig() {
       return { ...cfg };
+    },
+    /** Dernier rendu (svg, largeur, hauteur), ou null. */
+    getRender() {
+      return lastRender;
     },
     refresh: render,
   };

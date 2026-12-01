@@ -16,6 +16,7 @@ Site statique en JavaScript natif (pas de framework, pas de build) + Firebase (A
 - **Liens courts modifiables** : code aléatoire ou personnalisé, destination modifiable à tout moment, expiration, limite d’utilisations, mot de passe (destination chiffrée par SHA-256 du code + mot de passe), page d’avertissement, test sans compter de clic.
 - **Mini-page express** : collez plusieurs adresses (une par ligne) dans le champ « Raccourcir » : URLHub crée une page de liens, son adresse `/@…` et un lien court en une seule action.
 - **QR codes** : formes, couleurs, dégradés, logo, cadres ; exports SVG, PNG (jusqu’à 4096 px) et PDF vectoriel ; test de lecture réel.
+- **QR codes Wi-Fi** (onglet « QR Wi-Fi ») : nom du réseau, sécurité (WPA/WPA2/WPA3, WEP, réseau ouvert), clé, réseau masqué. Le code rejoint le réseau d’un scan avec l’appareil photo d’iOS ou d’Android. Mêmes options de design et d’export que les autres QR codes (modèle « Wi-Fi » inclus), plus une **affichette A5 à imprimer** (nom du réseau, clé en clair seulement si on le demande). Voir « QR codes Wi-Fi et confidentialité » ci-dessous.
 - **Organisation** : dossiers et **sous-dossiers** (jusqu’à 6 niveaux), tags, recherche, filtres, tris, actions en lot, export CSV.
   - Création d’un dossier ou d’un sous-dossier depuis la barre latérale, depuis le dossier ouvert (« Nouveau sous-dossier ») ou **directement dans l’éditeur de lien** (bouton à côté du choix du dossier : le nouveau dossier est aussitôt sélectionné).
   - **Glisser-déposer** : à la souris, attrapez une ligne de lien et déposez-la sur un dossier (barre latérale, fil d’Ariane ou sous-dossiers affichés au-dessus de la liste). Au doigt, utilisez la poignée ⠿ de la ligne : la barre des dossiers s’ouvre automatiquement. Si le lien fait partie de la sélection, toute la sélection est déplacée. Les dossiers se déplacent de la même façon (souris) ou via « Renommer ou déplacer ». Un dossier replié s’ouvre quand on le survole ; Échap annule.
@@ -57,6 +58,17 @@ Garde-fous :
 - **Service tiers** : la localisation et l’IP passent par `get.geojs.io`, qui voit l’adresse IP du visiteur. Si votre politique de sécurité l’exige, remplacez `geoEndpoint` par un service hébergé dans l’UE (il doit renvoyer du JSON avec CORS et les champs `ip`, `country`, `region`, `city`). Faites valider ce choix par votre DPO.
 - Vous restez responsable du traitement : mentionnez-le dans votre politique de confidentialité.
 
+## QR codes Wi-Fi et confidentialité
+
+Une clé Wi-Fi est une donnée sensible. Le générateur est donc entièrement local :
+
+- le QR code est calculé dans le navigateur ; **rien n’est écrit dans Firestore**, ni dans `localStorage` ou `sessionStorage` ;
+- le champ de la clé est masqué par défaut, exclu de la saisie automatique, et vidé quand on quitte la page ou qu’on se déconnecte ;
+- sous l’aperçu, le contenu encodé s’affiche avec la clé masquée ;
+- l’affichette passe par un cadre d’impression caché, sans fenêtre ni fichier intermédiaire.
+
+Contrairement aux liens courts, un QR code Wi-Fi est **statique** : il contient directement le nom du réseau et la clé (format `WIFI:T:WPA;S:…;P:…;;`). Il n’y a ni statistiques ni modification possible après impression ; si la clé change, il faut réimprimer. Toute personne qui scanne le code peut lire la clé : réservez-le à un réseau invités isolé du réseau interne, conformément à la politique de sécurité de votre organisation.
+
 ## Structure
 
 ```
@@ -77,6 +89,7 @@ manage/
 │   ├── bio-render.js      # rendu des pages de liens             ⟷ partagé
 │   ├── firebase.js  auth.js  links.js  folders.js  bios.js
 │   ├── qr-render.js  qr-export.js  qr-designer.js  stats.js
+│   ├── wifi.js            # contenu WIFI:, vérifications, affichette (100 % local)
 │   └── app.js             # logique de l’application
 └── icons/
 ```

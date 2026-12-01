@@ -81,7 +81,7 @@
       </div>
       <div>
         <h2>QR codes</h2>
-        <p>Formes, couleurs, logo et cadre. Export SVG, PNG haute résolution et PDF vectoriel prêt à imprimer.</p>
+        <p>Formes, couleurs, logo et cadre. Export SVG, PNG haute résolution et PDF vectoriel prêt à imprimer. QR codes Wi-Fi pour se connecter d’un scan, générés sans rien enregistrer.</p>
       </div>
       <div>
         <h2>Pages de liens</h2>
@@ -121,6 +121,7 @@
       <nav class="nav" aria-label="Sections">
         <button type="button" class="nav-item" data-view="links" aria-current="page">Liens<span class="count" id="count-all"></span></button>
         <button type="button" class="nav-item" data-view="bios">Pages de liens<span class="count" id="count-bios"></span></button>
+        <button type="button" class="nav-item" data-view="wifi">QR Wi-Fi</button>
         <button type="button" class="nav-item" data-view="stats">Statistiques</button>
       </nav>
       <section class="side-section" aria-labelledby="folders-h">
@@ -204,6 +205,47 @@
         <div id="bios-empty" class="empty" hidden></div>
       </section>
 
+      <!-- QR codes Wi-Fi -->
+      <section id="view-wifi" class="view" hidden>
+        <div class="list-head">
+          <h1>QR code Wi-Fi</h1>
+        </div>
+        <p class="muted intro">Un code à afficher à l’accueil, en salle de réunion ou dans un logement&nbsp;: vos visiteurs rejoignent le réseau en visant le code avec l’appareil photo, sans saisir la clé.</p>
+
+        <form id="wifi-form" class="wifi-form" autocomplete="off" novalidate>
+          <div class="row2">
+            <label class="field">Nom du réseau (SSID)
+              <input id="wf-ssid" type="text" maxlength="64" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Ex. Accueil-Invités">
+              <span class="hint" id="wf-ssid-hint"></span>
+            </label>
+            <label class="field">Sécurité
+              <select id="wf-security"></select>
+            </label>
+          </div>
+          <div class="field" id="wf-pwd-field">
+            <label for="wf-pwd">Clé du réseau</label>
+            <div class="pwd-input">
+              <input id="wf-pwd" type="password" maxlength="64" spellcheck="false" autocapitalize="off" autocomplete="off" data-lpignore="true" data-1p-ignore>
+              <button type="button" class="btn btn-ghost" id="wf-pwd-toggle" aria-pressed="false" aria-controls="wf-pwd">Afficher</button>
+            </div>
+            <span class="hint" id="wf-pwd-hint"></span>
+          </div>
+          <label class="check"><input type="checkbox" id="wf-hidden"> Réseau masqué (SSID non diffusé)</label>
+          <ul class="wifi-warnings" id="wf-warnings"></ul>
+          <p class="wifi-privacy">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+            <span>Le code est généré dans votre navigateur. Le nom du réseau et la clé ne sont <strong>ni enregistrés ni envoyés</strong> : ils disparaissent à la fermeture de la page. Attention, la clé reste lisible par toute personne qui scanne le code : réservez-le à un réseau invités.</span>
+          </p>
+          <div class="row-btns">
+            <button type="button" class="btn btn-primary" id="wf-print">Imprimer une affichette</button>
+            <label class="check"><input type="checkbox" id="wf-print-pwd"> Écrire aussi la clé sur l’affichette</label>
+            <button type="button" class="btn btn-ghost" id="wf-clear">Effacer</button>
+          </div>
+        </form>
+
+        <div id="wifi-designer" class="wifi-designer"></div>
+      </section>
+
       <!-- Statistiques -->
       <section id="view-stats" class="view" hidden>
         <div class="list-head">
@@ -228,6 +270,9 @@
       </button>
       <button type="button" class="nav-item tab-item" data-view="bios">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg><span>Pages</span>
+      </button>
+      <button type="button" class="nav-item tab-item" data-view="wifi">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.7 16a5 5 0 0 1 6.6 0"/><path d="M12 19.5h.01"/></svg><span>Wi-Fi</span>
       </button>
       <button type="button" class="nav-item tab-item" data-view="stats">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-6"/></svg><span>Statistiques</span>

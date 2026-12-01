@@ -11,6 +11,7 @@ import { renderBioHtml, THEME_PRESETS, DEFAULT_THEME } from "./bio-render.js";
 import { createQrDesigner } from "./qr-designer.js";
 import { renderQrSvg } from "./qr-render.js";
 import { aggregate, dailyChartSvg, breakdownHtml, recentListHtml, detailsHtml } from "./stats.js";
+import { WIFI_SECURITY, EMPTY_WIFI, wifiPayload, maskedWifiPayload, validateWifi, wifiFilename, printWifiCard } from "./wifi.js";
 import { COLLECT_KEYS, COLLECT_LABELS, normalizeCollect, collectEnabled } from "./collect.js";
 import {
   escapeHtml, normalizeUrl, hostOf, shortUrl, qrUrl, bioUrl, siteBase, randomCode, toast, copyText,
@@ -41,6 +42,8 @@ const state = {
   loaded: { links: false },
   collapsed: loadCollapsed(), // dossiers repliés dans la barre latérale (mémorisé sur l'appareil)
 };
+// QR codes Wi-Fi : état en mémoire uniquement (voir la section « QR codes Wi-Fi »)
+const wifiView = { data: { ...EMPTY_WIFI }, valid: false, designer: null };
 // Glisser-déposer (liens vers dossiers, dossiers dans dossiers) : voir la fin du fichier
 const dnd = { pending: null, active: false, kind: null, ids: [], ghost: null, targetId: null, lastX: 0, lastY: 0,
   expandTimer: 0, expandId: null, openedSidebar: false, scrollDir: 0, raf: 0, justDropped: false };
@@ -164,6 +167,7 @@ function stopApp() {
   state.user = null;
   state.links = [];
   state.selected.clear();
+  clearWifi();
   showOnly("login");
   drawHeroQr();
 }
@@ -220,8 +224,9 @@ function renderAll() {
 function setView(view) {
   state.view = view;
   $$(".nav-item").forEach((b) => b.toggleAttribute("aria-current", b.dataset.view === view));
-  ["links", "bios", "stats"].forEach((v) => { $("#view-" + v).hidden = v !== view; });
+  ["links", "bios", "wifi", "stats"].forEach((v) => { $("#view-" + v).hidden = v !== view; });
   if (view === "stats") loadGlobalStats();
+  if (view === "wifi") wifiView.designer?.refresh();
   closeSidebar();
   $("#main").scrollTo?.(0, 0);
 }
@@ -1698,6 +1703,88 @@ em.dialog.addEventListener("click", async (e) => {
     toast(c.dataset.copy === "em-code" ? "Code d’intégration copié." : "Adresse copiée.");
   }
 });
+
+// ---------------------------------------------------------------- QR codes Wi-Fi
+// Tout reste dans cette page : aucune écriture Firestore, aucun stockage local (clé Wi-Fi = donnée sensible).
+
+$("#wf-security").innerHTML = WIFI_SECURITY
+  .map(([v, label]) => `<option value="${v}">${escapeHtml(label)}</option>`).join("");
+
+function readWifiForm() {
+  return {
+    ssid: $("#wf-ssid").value,
+    security: $("#wf-security").value,
+    password: $("#wf-pwd").value,
+    hidden: $("#wf-hidden").checked,
+  };
+}
+
+function syncWifi() {
+  const w = readWifiForm();
+  wifiView.data = w;
+  const { errors, warnings } = validateWifi(w);
+  const touched = { ssid: w.ssid !== "", password: w.password !== "" };
+  wifiView.valid = !errors.ssid && !errors.password;
+
+  $("#wf-pwd-field").hidden = w.security === "nopass";
+  const ssidHint = $("#wf-ssid-hint");
+  ssidHint.textContent = touched.ssid && errors.ssid ? errors.ssid : "Respectez exactement les majuscules et les espaces.";
+  ssidHint.dataset.state = touched.ssid && errors.ssid ? "bad" : "";
+  const pwdHint = $("#wf-pwd-hint");
+  pwdHint.textContent = touched.password && errors.password ? errors.password : "";
+  pwdHint.dataset.state = touched.password && errors.password ? "bad" : "";
+
+  $("#wf-warnings").innerHTML = (wifiView.valid ? warnings : [])
+    .map((t) => `<li>${escapeHtml(t)}</li>`).join("");
+  $("#wf-print").disabled = !wifiView.valid;
+  $("#wf-print-pwd").closest("label").hidden = w.security === "nopass";
+  wifiView.designer?.refresh();
+}
+
+wifiView.designer = createQrDesigner($("#wifi-designer"), {
+  tracking: false,
+  getText: () => (wifiView.valid ? wifiPayload(wifiView.data) : null),
+  displayText: () => maskedWifiPayload(wifiView.data),
+  filename: () => wifiFilename(wifiView.data),
+  emptyText: "Indiquez le nom du réseau et sa clé pour afficher le QR code.",
+  successText: "Lecture réussie : le code contient bien les informations du réseau.",
+  presets: {
+    "Wi-Fi": { dotStyle: "rounded", eyeFrame: "rounded", eyeBall: "rounded", frame: "label-bottom", frameColor: "#2b2fd1", frameText: "Wi-Fi : scannez-moi" },
+  },
+  defaults: { ecc: "Q" },
+});
+
+const syncWifiSoon = debounce(syncWifi, 80);
+$("#wifi-form").addEventListener("input", syncWifiSoon);
+$("#wifi-form").addEventListener("change", syncWifi);
+$("#wifi-form").addEventListener("submit", (e) => e.preventDefault());
+
+$("#wf-pwd-toggle").addEventListener("click", (e) => {
+  const input = $("#wf-pwd");
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  e.currentTarget.setAttribute("aria-pressed", String(show));
+  e.currentTarget.textContent = show ? "Masquer" : "Afficher";
+});
+
+$("#wf-print").addEventListener("click", () => {
+  const render = wifiView.designer.getRender();
+  if (!wifiView.valid || !render) { toast("Complétez le nom du réseau et la clé.", "error"); return; }
+  printWifiCard(render.svg, wifiView.data, { showPassword: $("#wf-print-pwd").checked });
+});
+
+function clearWifi() {
+  $("#wifi-form").reset();
+  $("#wf-pwd").type = "password";
+  $("#wf-pwd-toggle").setAttribute("aria-pressed", "false");
+  $("#wf-pwd-toggle").textContent = "Afficher";
+  syncWifi();
+}
+$("#wf-clear").addEventListener("click", () => { clearWifi(); $("#wf-ssid").focus(); });
+
+// La clé ne doit pas survivre à la page (retour arrière depuis le cache du navigateur compris).
+window.addEventListener("pagehide", () => { $("#wf-pwd").value = ""; $("#wf-ssid").value = ""; });
+syncWifi();
 
 // ---------------------------------------------------------------- statistiques globales
 async function loadGlobalStats() {
