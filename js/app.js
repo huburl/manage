@@ -5,7 +5,7 @@ import {
   watchLinks, linkStatus, isCodeAvailable, createLink, updateLink, duplicateLink,
   bulkUpdate, deleteLinks, fetchClicks, fetchRecentClicks,
 } from "./links.js";
-import { watchFolders, saveFolders, newFolder } from "./folders.js";
+import { watchFolders, saveFolders, newFolder, folderTree, MAX_FOLDERS, MAX_DEPTH } from "./folders.js";
 import { watchBios, newBio, saveBio, deleteBio, checkSlug, suggestSlug, quickBioFromUrls } from "./bios.js";
 import { renderBioHtml, THEME_PRESETS, DEFAULT_THEME } from "./bio-render.js";
 import { createQrDesigner } from "./qr-designer.js";
@@ -39,7 +39,24 @@ const state = {
   sort: "recent",
   selected: new Set(),
   loaded: { links: false },
+  collapsed: loadCollapsed(), // dossiers repliés dans la barre latérale (mémorisé sur l'appareil)
 };
+// Glisser-déposer (liens vers dossiers, dossiers dans dossiers) : voir la fin du fichier
+const dnd = { pending: null, active: false, kind: null, ids: [], ghost: null, targetId: null, lastX: 0, lastY: 0,
+  expandTimer: 0, expandId: null, openedSidebar: false, scrollDir: 0, raf: 0, justDropped: false };
+// Arborescence des dossiers, recalculée à chaque changement de state.folders
+let tree = folderTree([]);
+function setFolders(list) {
+  state.folders = list;
+  tree = folderTree(list);
+}
+
+function loadCollapsed() {
+  try { return new Set(JSON.parse(localStorage.getItem("urlhub.collapsed") || "[]")); } catch { return new Set(); }
+}
+function saveCollapsed() {
+  try { localStorage.setItem("urlhub.collapsed", JSON.stringify([...state.collapsed])); } catch { /* stockage indisponible */ }
+}
 let unsubs = [];
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -66,6 +83,9 @@ const ICONS = {
   up: ic('<path d="M6 15l6-6 6 6"/>'),
   down: ic('<path d="M6 9l6 6 6-6"/>'),
   x: ic('<path d="M6 6l12 12M18 6L6 18"/>'),
+  chev: ic('<path d="M9 6l6 6-6 6"/>'),
+  folderPlus: ic('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/>'),
+  grip: ic('<circle cx="9" cy="6" r="1.2"/><circle cx="15" cy="6" r="1.2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/><circle cx="9" cy="18" r="1.2"/><circle cx="15" cy="18" r="1.2"/>', 'fill="currentColor"'),
   link: ic('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
 };
 
@@ -177,7 +197,7 @@ function startApp(user) {
       renderAll();
     }, onDataError),
     watchFolders(user.uid, (folders) => {
-      state.folders = folders;
+      setFolders(folders);
       if (!["all", "none"].includes(state.folder) && !folders.some((f) => f.id === state.folder)) state.folder = "all";
       renderAll();
     }, onDataError),
@@ -241,7 +261,7 @@ document.addEventListener("click", (e) => {
 $("#btn-logout").addEventListener("click", () => logout());
 
 // ---------------------------------------------------------------- boîte de dialogue générique
-function ask({ title, text = "", input = null, ok = "Valider", danger = false }) {
+function ask({ title, text = "", input = null, ok = "Valider", danger = false, parent = null }) {
   const dlg = $("#ask-dialog");
   $("#ask-title").textContent = title;
   $("#ask-text").textContent = text;
@@ -275,6 +295,19 @@ function ask({ title, text = "", input = null, ok = "Valider", danger = false })
       field.appendChild(h);
     }
   }
+  // Choix du dossier parent (création ou déplacement d'un dossier)
+  let parentSel = null;
+  if (parent) {
+    const wrap = document.createElement("label");
+    wrap.className = "field ask-parent";
+    wrap.textContent = parent.label || "Dans le dossier";
+    parentSel = document.createElement("select");
+    parentSel.innerHTML = folderOptionsHtml({ rootLabel: "Aucun (premier niveau)", exclude: parent.exclude, needHeight: parent.needHeight || 1 });
+    parentSel.value = parent.value || "";
+    if (parentSel.selectedOptions[0]?.disabled) parentSel.value = "";
+    wrap.appendChild(parentSel);
+    field.appendChild(wrap);
+  }
   const okBtn = $("#ask-ok");
   okBtn.textContent = ok;
   okBtn.classList.toggle("btn-danger", danger);
@@ -289,7 +322,8 @@ function ask({ title, text = "", input = null, ok = "Valider", danger = false })
     };
     $("#ask-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      finish(control ? control.value : true);
+      const v = control ? control.value : true;
+      finish(parentSel ? { value: v, parent: parentSel.value || null } : v);
     }, { signal: ac.signal });
     $("#ask-cancel").addEventListener("click", () => finish(null), { signal: ac.signal });
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(null); }, { signal: ac.signal });
@@ -299,32 +333,148 @@ function ask({ title, text = "", input = null, ok = "Valider", danger = false })
   });
 }
 
+// ---------------------------------------------------------------- dossiers et sous-dossiers
+/** Options d'un <select> de dossiers, indentées selon l'arborescence. */
+function folderOptionsHtml({ rootLabel = null, rootValue = "", exclude = null, needHeight = 0 } = {}) {
+  const banned = new Set(exclude ? [exclude, ...tree.descendants(exclude).map((f) => f.id)] : []);
+  const out = rootLabel != null ? [`<option value="${escapeHtml(rootValue)}">${escapeHtml(rootLabel)}</option>`] : [];
+  for (const { folder: f, depth } of tree.flat()) {
+    if (banned.has(f.id)) continue;
+    // needHeight : nombre de niveaux à loger sous ce dossier (1 pour un nouveau sous-dossier)
+    const tooDeep = needHeight && depth + needHeight > MAX_DEPTH - 1;
+    out.push(`<option value="${escapeHtml(f.id)}"${tooDeep ? " disabled" : ""}>${"\u2003".repeat(depth)}${escapeHtml(f.name)}</option>`);
+  }
+  return out.join("");
+}
+
+/** Dossier + tous ses sous-dossiers. */
+function folderScope(id) {
+  return new Set([id, ...tree.descendants(id).map((f) => f.id)]);
+}
+
+function expandTo(id) {
+  let changed = false;
+  for (const a of tree.ancestors(id)) if (state.collapsed.delete(a.id)) changed = true;
+  if (changed) saveCollapsed();
+}
+
+function goFolder(id) {
+  state.folder = id;
+  state.selected.clear();
+  if (tree.byId.has(id)) expandTo(id);
+  setView("links");
+  renderAll();
+}
+
+/** Peut-on placer un dossier (avec sa descendance) sous `parentId` ? Renvoie un message d'erreur ou "". */
+function placementError(folderId, parentId) {
+  if (!parentId) return "";
+  if (folderId && folderScope(folderId).has(parentId)) return "Un dossier ne peut pas être rangé dans lui-même ni dans un de ses sous-dossiers.";
+  const height = folderId ? tree.height(folderId) : 1;
+  if (tree.depth(parentId) + height > MAX_DEPTH - 1) return `Les dossiers sont limités à ${MAX_DEPTH} niveaux.`;
+  return "";
+}
+
+async function createFolder(name, parentId = null) {
+  if (state.folders.length >= MAX_FOLDERS) { toast(`Vous avez atteint la limite de ${MAX_FOLDERS} dossiers.`, "error"); return null; }
+  const err = placementError(null, parentId);
+  if (err) { toast(err, "error"); return null; }
+  const parent = parentId ? tree.byId.get(parentId) : null;
+  const f = newFolder(name, tree.children(null).length, parent);
+  const next = [...state.folders, f];
+  try {
+    await saveFolders(state.user.uid, next);
+    setFolders(next); // sans attendre l'aller-retour Firestore : le dossier est utilisable tout de suite
+    if (parentId) { state.collapsed.delete(parentId); expandTo(parentId); saveCollapsed(); }
+    renderAll();
+    return f;
+  } catch (e) {
+    toast(e.message, "error");
+    return null;
+  }
+}
+
+async function moveFolder(id, parentId) {
+  const f = tree.byId.get(id);
+  if (!f || (tree.parentOf(id) || null) === (parentId || null)) return false;
+  const err = placementError(id, parentId);
+  if (err) { toast(err, "error"); return false; }
+  const next = state.folders.map((x) => (x.id === id ? { ...x, parentId: parentId || null } : x));
+  try {
+    await saveFolders(state.user.uid, next);
+    setFolders(next);
+    if (parentId) { state.collapsed.delete(parentId); expandTo(parentId); saveCollapsed(); }
+    renderAll();
+    toast(parentId ? `« ${f.name} » rangé dans « ${tree.path(parentId)} ».` : `« ${f.name} » placé au premier niveau.`);
+    return true;
+  } catch (e) {
+    toast(e.message, "error");
+    return false;
+  }
+}
+
+/** Demande le nom (et l'emplacement) d'un nouveau dossier. */
+async function promptNewFolder(parentId = null) {
+  if (state.folders.length >= MAX_FOLDERS) { toast(`Vous avez atteint la limite de ${MAX_FOLDERS} dossiers.`, "error"); return null; }
+  const r = await ask({
+    title: "Nouveau dossier",
+    input: { placeholder: "Ex. Salon 2026", maxlength: 60 },
+    parent: { value: parentId, label: "Dans le dossier", needHeight: 1 },
+    ok: "Créer le dossier",
+  });
+  if (!r || !r.value.trim()) return null;
+  const f = await createFolder(r.value, r.parent);
+  if (f) toast(r.parent ? `Sous-dossier créé dans « ${tree.path(r.parent)} ».` : "Dossier créé.");
+  return f;
+}
+
 // ---------------------------------------------------------------- barre latérale
 function renderSidebar() {
   const counts = { all: state.links.length, none: 0 };
   for (const l of state.links) {
-    if (!l.folderId || !state.folders.some((f) => f.id === l.folderId)) counts.none++;
-    else counts[l.folderId] = (counts[l.folderId] || 0) + 1;
+    const fid = l.folderId && tree.byId.has(l.folderId) ? l.folderId : null;
+    if (!fid) { counts.none++; continue; }
+    // Le nombre affiché d'un dossier inclut ses sous-dossiers
+    for (let x = fid; x; x = tree.parentOf(x)) counts[x] = (counts[x] || 0) + 1;
   }
   $("#count-all").textContent = state.links.length || "";
   $("#count-bios").textContent = state.bios.length || "";
 
-  const item = (id, name, color, count, editable) => `
-    <li class="folder-li">
-      <button type="button" class="folder-item" data-folder="${escapeHtml(id)}" ${state.folder === id && state.view === "links" ? 'aria-current="true"' : ""}>
-        <span class="dot" style="${color ? `background:${escapeHtml(color)}` : ""}"></span>
+  const current = (id) => (state.folder === id && state.view === "links" ? 'aria-current="true"' : "");
+  const fixed = (id, name, color, count) => `
+    <li class="folder-li" style="--depth:0">
+      <span class="ftoggle" aria-hidden="true"></span>
+      <button type="button" class="folder-item" data-folder="${id}" data-drop="${id}" ${current(id)}>
+        <span class="dot" style="${color ? `background:${color}` : ""}"></span>
         <span class="fname">${escapeHtml(name)}</span>
         <span class="count">${count || ""}</span>
       </button>
-      ${editable ? `<span class="folder-tools">
-        <button type="button" class="icon-btn xs" data-frename="${escapeHtml(id)}" aria-label="Renommer ${escapeHtml(name)}">${ICONS.edit}</button>
-        <button type="button" class="icon-btn xs" data-fdelete="${escapeHtml(id)}" aria-label="Supprimer ${escapeHtml(name)}">${ICONS.trash}</button>
-      </span>` : ""}
     </li>`;
+  const node = ({ folder: f, depth }) => {
+    const kids = tree.children(f.id).length;
+    const collapsed = kids && state.collapsed.has(f.id);
+    const id = escapeHtml(f.id), name = escapeHtml(f.name);
+    return `
+    <li class="folder-li" style="--depth:${depth}">
+      ${kids
+        ? `<button type="button" class="ftoggle" data-ftoggle="${id}" aria-expanded="${!collapsed}" aria-label="${collapsed ? "Déplier" : "Replier"} ${name}">${ICONS.chev}</button>`
+        : `<span class="ftoggle" aria-hidden="true"></span>`}
+      <button type="button" class="folder-item" data-folder="${id}" data-drop="${id}" data-drag-folder="${id}" ${current(f.id)} title="${escapeHtml(tree.path(f.id))}">
+        <span class="dot" style="background:${escapeHtml(f.color)}"></span>
+        <span class="fname">${name}</span>
+        <span class="count">${counts[f.id] || ""}</span>
+      </button>
+      <span class="folder-tools">
+        ${depth < MAX_DEPTH - 1 ? `<button type="button" class="icon-btn xs" data-fsub="${id}" aria-label="Nouveau sous-dossier dans ${name}" title="Nouveau sous-dossier">${ICONS.folderPlus}</button>` : ""}
+        <button type="button" class="icon-btn xs" data-fedit="${id}" aria-label="Renommer ou déplacer ${name}" title="Renommer ou déplacer">${ICONS.edit}</button>
+        <button type="button" class="icon-btn xs" data-fdelete="${id}" aria-label="Supprimer ${name}" title="Supprimer">${ICONS.trash}</button>
+      </span>
+    </li>`;
+  };
   $("#folder-list").innerHTML =
-    item("all", "Tous les liens", "", counts.all, false) +
-    item("none", "Sans dossier", "transparent", counts.none, false) +
-    state.folders.map((f) => item(f.id, f.name, f.color, counts[f.id], true)).join("");
+    fixed("all", "Tous les liens", "", counts.all) +
+    fixed("none", "Sans dossier", "transparent", counts.none) +
+    tree.flat((f) => state.collapsed.has(f.id)).map(node).join("");
 
   const tagCounts = {};
   state.links.forEach((l) => l.tags.forEach((t) => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
@@ -333,48 +483,88 @@ function renderSidebar() {
     ? tags.map(([t, n]) => `<button type="button" class="chip" data-tag="${escapeHtml(t)}" aria-pressed="${state.tag === t}">#${escapeHtml(t)} <span class="count">${n}</span></button>`).join("")
     : `<p class="muted small">Ajoutez des tags à vos liens pour les filtrer ici.</p>`;
 
-  // Options de dossiers dans les sélecteurs
-  const folderOptions = state.folders.map((f) => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join("");
+  // Options de dossiers dans les sélecteurs (arborescence indentée)
+  const folderOptions = folderOptionsHtml();
   $("#bulk-folder").innerHTML = `<option value="">Déplacer vers…</option><option value="__none">Sans dossier</option>${folderOptions}`;
   const ldFolder = $("#ld-folder");
   const cur = ldFolder.value;
   ldFolder.innerHTML = `<option value="">Aucun</option>${folderOptions}`;
-  ldFolder.value = cur;
+  ldFolder.value = tree.byId.has(cur) ? cur : "";
+
+  if (dnd.active) requestAnimationFrame(() => dragMove(dnd.lastX, dnd.lastY));
 }
 
 $("#folder-list").addEventListener("click", async (e) => {
-  const sel = e.target.closest("[data-folder]");
-  if (sel) {
-    state.folder = sel.dataset.folder;
-    state.selected.clear();
-    setView("links");
-    renderAll();
+  if (dnd.justDropped) return;
+  const tog = e.target.closest("[data-ftoggle]");
+  if (tog) {
+    const id = tog.dataset.ftoggle;
+    if (state.collapsed.has(id)) state.collapsed.delete(id);
+    else state.collapsed.add(id);
+    saveCollapsed();
+    renderSidebar();
+    $(`[data-ftoggle="${CSS.escape(id)}"]`)?.focus();
     return;
   }
-  const ren = e.target.closest("[data-frename]");
-  if (ren) {
-    const f = state.folders.find((x) => x.id === ren.dataset.frename);
-    const name = await ask({ title: "Renommer le dossier", input: { value: f.name, maxlength: 60 }, ok: "Renommer" });
-    if (name && name.trim()) {
-      await saveFolders(state.user.uid, state.folders.map((x) => (x.id === f.id ? { ...x, name: name.trim() } : x)));
-      toast("Dossier renommé.");
+  const sel = e.target.closest("[data-folder]");
+  if (sel) { goFolder(sel.dataset.folder); return; }
+
+  const sub = e.target.closest("[data-fsub]");
+  if (sub) { await promptNewFolder(sub.dataset.fsub); return; }
+
+  const ed = e.target.closest("[data-fedit]");
+  if (ed) {
+    const f = tree.byId.get(ed.dataset.fedit);
+    if (!f) return;
+    const r = await ask({
+      title: "Modifier le dossier",
+      input: { value: f.name, maxlength: 60 },
+      parent: { value: tree.parentOf(f.id), label: "Ranger dans", exclude: f.id, needHeight: tree.height(f.id) },
+      ok: "Enregistrer",
+    });
+    if (!r || !r.value.trim()) return;
+    const parentId = r.parent || null;
+    const err = placementError(f.id, parentId);
+    if (err) { toast(err, "error"); return; }
+    const next = state.folders.map((x) => (x.id === f.id ? { ...x, name: r.value.trim().slice(0, 60), parentId } : x));
+    try {
+      await saveFolders(state.user.uid, next);
+      setFolders(next);
+      if (parentId) expandTo(f.id);
+      renderAll();
+      toast("Dossier modifié.");
+    } catch (err2) {
+      toast(err2.message, "error");
     }
     return;
   }
+
   const del = e.target.closest("[data-fdelete]");
   if (del) {
-    const f = state.folders.find((x) => x.id === del.dataset.fdelete);
+    const f = tree.byId.get(del.dataset.fdelete);
+    if (!f) return;
+    const parentId = tree.parentOf(f.id);
+    const pname = parentId ? tree.byId.get(parentId).name : "";
     const inside = state.links.filter((l) => l.folderId === f.id);
+    const kids = tree.children(f.id);
+    const lines = [];
+    if (inside.length) lines.push(`${inside.length} lien(s) passent dans « ${parentId ? pname : "Sans dossier"} »`);
+    if (kids.length) lines.push(`${kids.length} sous-dossier(s) ${parentId ? `remontent dans « ${pname} »` : "remontent au premier niveau"}`);
     const ok = await ask({
       title: `Supprimer « ${f.name} » ?`,
-      text: inside.length ? `Les ${inside.length} lien(s) qu’il contient passent dans « Sans dossier ». Aucun lien n’est supprimé.` : "Le dossier est vide.",
+      text: lines.length ? `Ses ${lines.join(", ses ")}. Aucun lien n’est supprimé.` : "Le dossier est vide.",
       ok: "Supprimer le dossier", danger: true,
     });
     if (!ok) return;
     try {
-      if (inside.length) await bulkUpdate(inside, { folderId: null });
-      await saveFolders(state.user.uid, state.folders.filter((x) => x.id !== f.id));
-      if (state.folder === f.id) state.folder = "all";
+      if (inside.length) await bulkUpdate(inside, { folderId: parentId });
+      const next = state.folders
+        .filter((x) => x.id !== f.id)
+        .map((x) => (tree.parentOf(x.id) === f.id ? { ...x, parentId } : x));
+      await saveFolders(state.user.uid, next);
+      if (state.folder === f.id) state.folder = parentId || "all";
+      setFolders(next);
+      renderAll();
       toast("Dossier supprimé.");
     } catch (err) {
       toast(err.message, "error");
@@ -383,13 +573,18 @@ $("#folder-list").addEventListener("click", async (e) => {
 });
 
 $("#btn-add-folder").addEventListener("click", async () => {
-  const name = await ask({ title: "Nouveau dossier", input: { placeholder: "Ex. Salon 2026", maxlength: 60 }, ok: "Créer le dossier" });
-  if (!name || !name.trim()) return;
-  const f = newFolder(name, state.folders.length);
-  await saveFolders(state.user.uid, [...state.folders, f]);
-  state.folder = f.id;
-  setView("links");
-  toast("Dossier créé.");
+  const parent = tree.byId.has(state.folder) ? state.folder : null;
+  const f = await promptNewFolder(parent);
+  if (f) goFolder(f.id);
+});
+
+// Fil d'Ariane et sous-dossiers au-dessus de la liste
+document.addEventListener("click", async (e) => {
+  if (dnd.justDropped) return;
+  const nav = e.target.closest("#crumbs [data-folder], #subfolders [data-folder]");
+  if (nav) { goFolder(nav.dataset.folder); return; }
+  const add = e.target.closest("[data-new-sub]");
+  if (add) await promptNewFolder(add.dataset.newSub || null);
 });
 
 $("#tag-list").addEventListener("click", (e) => {
@@ -409,7 +604,10 @@ function folderOf(l) {
 function visibleLinks() {
   let list = state.links;
   if (state.folder === "none") list = list.filter((l) => !folderOf(l));
-  else if (state.folder !== "all") list = list.filter((l) => l.folderId === state.folder);
+  else if (state.folder !== "all") {
+    const scope = folderScope(state.folder);
+    list = list.filter((l) => scope.has(l.folderId));
+  }
   if (state.tag) list = list.filter((l) => l.tags.includes(state.tag));
   if (state.status !== "all") list = list.filter((l) => linkStatus(l).key === state.status);
   const q = state.search.trim().toLowerCase();
@@ -464,7 +662,7 @@ function linkRow(l) {
       <p class="lr-title">${escapeHtml(l.title || hostOf(l.destination) || "Sans nom")}</p>
       <p class="lr-dest">${l.mode === "bio" ? ICONS.page : ICONS.link}<span>${escapeHtml(dest.text || "")}</span></p>
       <p class="lr-meta">
-        ${folder ? `<span class="folder-pill"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(folder.name)}</span>` : ""}
+        ${folder && folder.id !== state.folder ? `<span class="folder-pill" title="${escapeHtml(tree.path(folder.id))}"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(tree.path(folder.id, " / "))}</span>` : ""}
         ${l.tags.map((t) => `<button type="button" class="tag" data-filter-tag="${escapeHtml(t)}">#${escapeHtml(t)}</button>`).join("")}
         <span class="muted">Créé ${relativeTime(l.createdAt)}</span>
       </p>
@@ -474,6 +672,7 @@ function linkRow(l) {
       <span class="n n-qr"><b>${l.scanCount}</b> scan${l.scanCount > 1 ? "s" : ""}</span>
     </div>
     <div class="lr-actions">
+      <span class="icon-btn grip" data-grip title="Glisser vers un dossier" aria-hidden="true">${ICONS.grip}</span>
       <button type="button" class="icon-btn" data-act="qr" aria-label="QR code" title="QR code">${ICONS.qr}</button>
       <button type="button" class="icon-btn" data-act="stats" aria-label="Statistiques" title="Statistiques">${ICONS.chart}</button>
       <button type="button" class="icon-btn" data-act="edit" aria-label="Modifier" title="Modifier">${ICONS.edit}</button>
@@ -485,8 +684,32 @@ function linkRow(l) {
 
 function renderLinks() {
   const list = visibleLinks();
-  const folder = state.folders.find((f) => f.id === state.folder);
+  const folder = tree.byId.get(state.folder);
   $("#list-title").textContent = state.folder === "all" ? "Tous les liens" : state.folder === "none" ? "Sans dossier" : folder?.name || "Liens";
+
+  // Fil d'Ariane (chaque étape est aussi une cible de dépôt)
+  const crumbs = $("#crumbs");
+  crumbs.hidden = !folder;
+  crumbs.innerHTML = folder
+    ? [`<button type="button" class="crumb" data-folder="all" data-drop="all">Tous les liens</button>`,
+      ...tree.ancestors(folder.id).map((a) => `<button type="button" class="crumb" data-folder="${escapeHtml(a.id)}" data-drop="${escapeHtml(a.id)}">${escapeHtml(a.name)}</button>`)]
+      .join(`<span class="crumb-sep" aria-hidden="true">/</span>`)
+    : "";
+
+  // Sous-dossiers du dossier ouvert : navigation rapide et cibles de dépôt (pratique sur mobile)
+  const subs = $("#subfolders");
+  subs.hidden = !folder;
+  if (folder) {
+    const counts = {};
+    for (const l of state.links) if (l.folderId) for (let x = tree.byId.has(l.folderId) ? l.folderId : null; x; x = tree.parentOf(x)) counts[x] = (counts[x] || 0) + 1;
+    subs.innerHTML = tree.children(folder.id).map((c) => `
+      <button type="button" class="subfolder" data-folder="${escapeHtml(c.id)}" data-drop="${escapeHtml(c.id)}">
+        <span class="dot" style="background:${escapeHtml(c.color)}"></span><span class="fname">${escapeHtml(c.name)}</span>${counts[c.id] ? `<span class="count">${counts[c.id]}</span>` : ""}
+      </button>`).join("")
+      + (tree.depth(folder.id) < MAX_DEPTH - 1
+        ? `<button type="button" class="subfolder subfolder-add" data-new-sub="${escapeHtml(folder.id)}">${ICONS.folderPlus}<span>Nouveau sous-dossier</span></button>`
+        : "");
+  }
 
   const filters = [];
   if (state.tag) filters.push(`<button type="button" class="chip" data-clear="tag" aria-pressed="true">#${escapeHtml(state.tag)} ${ICONS.x}</button>`);
@@ -679,7 +902,7 @@ function exportCsv(list) {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const head = ["Code", "Lien court", "Nom", "Destination", "Dossier", "Tags", "Clics", "Scans", "État", "Expiration", "Limite", "Créé le"];
   const rows = list.map((l) => [
-    l.code, shortUrl(l.code), l.title, destinationLabel(l).text, folderOf(l)?.name || "", l.tags.join(", "),
+    l.code, shortUrl(l.code), l.title, destinationLabel(l).text, folderOf(l) ? tree.path(folderOf(l).id, " / ") : "", l.tags.join(", "),
     l.clickCount, l.scanCount, linkStatus(l).label, l.expiresAt ? formatDateTime(l.expiresAt) : "", l.maxClicks || "",
     formatDateTime(l.createdAt),
   ]);
@@ -908,7 +1131,7 @@ function openLinkEditor(l = null, tab = "link") {
   fillBioSelect(l?.bioId);
   $("#ld-dest").value = l?.destination || "";
   $("#ld-name").value = l?.title || "";
-  $("#ld-folder").value = l?.folderId || (!l && !["all", "none"].includes(state.folder) ? state.folder : "");
+  $("#ld-folder").value = (l ? l.folderId : (tree.byId.has(state.folder) ? state.folder : "")) || "";
   $("#ld-tags").value = l ? l.tags.join(", ") : (state.tag || "");
   $("#ld-notes").value = l?.notes || "";
   $("#ld-active").checked = l ? l.active : true;
@@ -934,6 +1157,15 @@ function openLinkEditor(l = null, tab = "link") {
 }
 
 $("#btn-new").addEventListener("click", () => openLinkEditor(null));
+
+// Créer un dossier ou un sous-dossier sans quitter l'éditeur de lien.
+// Le dossier choisi dans la liste est proposé comme parent ; le nouveau dossier est sélectionné.
+$("#ld-new-folder").addEventListener("click", async () => {
+  const f = await promptNewFolder($("#ld-folder").value || null);
+  if (!f) return;
+  $("#ld-folder").value = f.id;
+  ld.dirty = true;
+});
 
 $("#ld-regen").addEventListener("click", () => {
   $("#ld-code").value = randomCode();
@@ -1522,3 +1754,182 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
   if (e.key === "n") { e.preventDefault(); openLinkEditor(null); }
 });
+
+// ---------------------------------------------------------------- glisser-déposer
+// Implémenté avec les Pointer Events (souris, doigt, stylet) plutôt qu'avec le glisser-déposer HTML,
+// qui ne fonctionne pas au doigt sur mobile.
+//  - Souris : on attrape la ligne d'un lien n'importe où (hors boutons et champs), ou un dossier de la barre latérale.
+//  - Doigt : on attrape la poignée ⠿ de la ligne ; la barre latérale s'ouvre pour afficher les dossiers.
+//  - Si le lien attrapé fait partie de la sélection, toute la sélection est déplacée.
+//  - Survoler un dossier replié l'ouvre ; approcher du haut ou du bas de la barre latérale la fait défiler.
+//  - Échap annule. Au clavier, « Déplacer vers… » (sélection) et l'éditeur de lien restent disponibles.
+const desktopMq = window.matchMedia("(min-width: 861px)");
+const NOT_A_HANDLE = "button, a, input, select, textarea, label, [contenteditable]";
+
+$("#link-list").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !e.isPrimary) return;
+  const row = e.target.closest("[data-code]");
+  if (!row) return;
+  const grip = e.target.closest("[data-grip]");
+  if (!grip && (e.pointerType !== "mouse" || e.target.closest(NOT_A_HANDLE))) return;
+  dnd.pending = { kind: "links", id: row.dataset.code, x: e.clientX, y: e.clientY, pointerId: e.pointerId, touch: e.pointerType !== "mouse" };
+});
+
+$("#folder-list").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !e.isPrimary || e.pointerType !== "mouse") return;
+  const item = e.target.closest("[data-drag-folder]");
+  if (!item) return;
+  dnd.pending = { kind: "folder", id: item.dataset.dragFolder, x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+});
+
+document.addEventListener("pointermove", (e) => {
+  const p = dnd.pending;
+  if (!p || e.pointerId !== p.pointerId) return;
+  if (!dnd.active) {
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 6) return;
+    dragStart();
+  }
+  e.preventDefault();
+  dragMove(e.clientX, e.clientY);
+});
+
+document.addEventListener("pointerup", (e) => {
+  if (!dnd.pending || e.pointerId !== dnd.pending.pointerId) return;
+  if (dnd.active) {
+    const target = dnd.targetId;
+    dragEnd();
+    // Le clic qui suit le relâchement ne doit pas ouvrir le dossier ni la ligne
+    dnd.justDropped = true;
+    setTimeout(() => { dnd.justDropped = false; }, 0);
+    if (target) dropOn(target);
+  } else {
+    dnd.pending = null;
+  }
+});
+document.addEventListener("pointercancel", () => { if (dnd.active) dragEnd(); dnd.pending = null; });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && dnd.active) { e.preventDefault(); dragEnd(); toast("Déplacement annulé."); }
+});
+// Empêche la sélection de texte et le menu contextuel pendant le glisser
+document.addEventListener("selectstart", (e) => { if (dnd.active) e.preventDefault(); });
+document.addEventListener("contextmenu", (e) => { if (dnd.active || e.target.closest?.("[data-grip]")) e.preventDefault(); });
+
+function dragStart() {
+  const p = dnd.pending;
+  dnd.active = true;
+  dnd.kind = p.kind;
+  if (p.kind === "links") {
+    dnd.ids = state.selected.has(p.id) && state.selected.size > 1 ? [...state.selected] : [p.id];
+  } else {
+    dnd.ids = [p.id];
+  }
+  window.getSelection?.().removeAllRanges();
+  document.body.classList.add("is-dragging");
+  for (const id of dnd.ids) {
+    const sel = dnd.kind === "links" ? `[data-code="${CSS.escape(id)}"]` : `[data-drag-folder="${CSS.escape(id)}"]`;
+    $(sel)?.classList.add("is-dragged");
+  }
+  const g = document.createElement("div");
+  g.className = "drag-ghost";
+  g.setAttribute("aria-hidden", "true");
+  g.textContent = dnd.kind === "folder"
+    ? `Dossier « ${tree.byId.get(p.id)?.name || ""} »`
+    : dnd.ids.length > 1 ? `${dnd.ids.length} liens` : (state.links.find((l) => l.code === p.id)?.title || p.id);
+  document.body.appendChild(g);
+  dnd.ghost = g;
+  // Mobile : la barre latérale est masquée, on l'ouvre pour montrer les dossiers
+  if (!desktopMq.matches && !$("#sidebar").classList.contains("open")) {
+    openSidebar();
+    dnd.openedSidebar = true;
+  }
+  autoScroll();
+}
+
+function canDropOn(id) {
+  if (dnd.kind === "links") {
+    if (id === "all") return false;
+    const folderId = id === "none" ? null : id;
+    if (folderId && !tree.byId.has(folderId)) return false;
+    // Inutile de surligner un dossier qui contient déjà tous les liens déplacés
+    return dnd.ids.some((code) => {
+      const l = state.links.find((x) => x.code === code);
+      return l && (folderOf(l)?.id || null) !== folderId;
+    });
+  }
+  const src = dnd.ids[0];
+  const parentId = id === "all" || id === "none" ? null : id;
+  if ((tree.parentOf(src) || null) === parentId) return false;
+  return !placementError(src, parentId);
+}
+
+function dragMove(x, y) {
+  if (!dnd.active) return;
+  dnd.lastX = x;
+  dnd.lastY = y;
+  // Au doigt, l'étiquette passe au-dessus du doigt pour rester visible
+  dnd.ghost.style.transform = dnd.pending?.touch ? `translate(${x - 20}px, ${y - 56}px)` : `translate(${x + 14}px, ${y + 16}px)`;
+
+  const el = document.elementFromPoint(x, y);
+  const target = el?.closest("[data-drop]");
+  const id = target && canDropOn(target.dataset.drop) ? target.dataset.drop : null;
+  $$(".drop-over").forEach((n) => n.classList.remove("drop-over"));
+  if (id) $$(`[data-drop="${CSS.escape(id)}"]`).forEach((n) => n.classList.add("drop-over"));
+  dnd.ghost.classList.toggle("can-drop", !!id);
+  dnd.targetId = id;
+
+  // Ouvre un dossier replié après un court survol
+  const collapsedHit = id && state.collapsed.has(id) && tree.children(id).length ? id : null;
+  if (collapsedHit !== dnd.expandId) {
+    clearTimeout(dnd.expandTimer);
+    dnd.expandId = collapsedHit;
+    if (collapsedHit) {
+      dnd.expandTimer = setTimeout(() => {
+        state.collapsed.delete(collapsedHit);
+        saveCollapsed();
+        renderSidebar();
+      }, 650);
+    }
+  }
+
+  // Défilement de la barre latérale près de ses bords
+  const r = $("#sidebar").getBoundingClientRect();
+  const inSide = x >= r.left && x <= r.right && $("#sidebar").checkVisibility?.() !== false;
+  dnd.scrollDir = !inSide ? 0 : y < r.top + 56 ? -1 : y > r.bottom - 56 ? 1 : 0;
+}
+
+function autoScroll() {
+  if (!dnd.active) return;
+  if (dnd.scrollDir) {
+    $("#sidebar").scrollTop += dnd.scrollDir * 8;
+    dragMove(dnd.lastX, dnd.lastY);
+  }
+  dnd.raf = requestAnimationFrame(autoScroll);
+}
+
+function dragEnd() {
+  cancelAnimationFrame(dnd.raf);
+  clearTimeout(dnd.expandTimer);
+  dnd.ghost?.remove();
+  $$(".drop-over, .is-dragged").forEach((n) => n.classList.remove("drop-over", "is-dragged"));
+  document.body.classList.remove("is-dragging");
+  if (dnd.openedSidebar) closeSidebar();
+  Object.assign(dnd, { pending: null, active: false, ghost: null, targetId: null, expandId: null, openedSidebar: false, scrollDir: 0 });
+}
+
+async function dropOn(id) {
+  const ids = dnd.ids;
+  if (dnd.kind === "folder") {
+    await moveFolder(ids[0], id === "all" || id === "none" ? null : id);
+    return;
+  }
+  const folderId = id === "none" ? null : id;
+  const list = state.links.filter((l) => ids.includes(l.code) && (folderOf(l)?.id || null) !== folderId);
+  if (!list.length) return;
+  try {
+    await bulkUpdate(list, { folderId });
+    const where = folderId ? `« ${tree.path(folderId)} »` : "« Sans dossier »";
+    toast(list.length === 1 ? `Lien déplacé dans ${where}.` : `${list.length} liens déplacés dans ${where}.`);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}

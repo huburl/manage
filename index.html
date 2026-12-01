@@ -148,6 +148,7 @@
         </form>
         <div id="quick-result" class="quick-result" hidden></div>
 
+        <nav id="crumbs" class="crumbs" aria-label="Emplacement du dossier" hidden></nav>
         <div class="list-head">
           <h1 id="list-title">Tous les liens</h1>
           <div class="list-tools">
@@ -168,6 +169,7 @@
           </div>
         </div>
         <div id="active-filters" class="active-filters"></div>
+        <div id="subfolders" class="subfolders" hidden></div>
 
         <div class="select-row">
           <label class="check"><input type="checkbox" id="select-all"> <span id="select-label">Tout sélectionner</span></label>
@@ -289,7 +291,15 @@
             <span class="hint" id="ld-code-hint">Lettres, chiffres, « - » et « _ », de 3 à 32 caractères.</span>
           </div>
           <div class="row2">
-            <label class="field">Dossier <select id="ld-folder"></select></label>
+            <div class="field">
+              <label for="ld-folder">Dossier</label>
+              <div class="select-add">
+                <select id="ld-folder"></select>
+                <button type="button" id="ld-new-folder" class="icon-btn sm" aria-label="Créer un dossier ou un sous-dossier" title="Créer un dossier ou un sous-dossier">
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg>
+                </button>
+              </div>
+            </div>
             <label class="field">Tags <input id="ld-tags" type="text" placeholder="flyer, salon-2026" autocomplete="off"></label>
           </div>
           <label class="field">Notes <textarea id="ld-notes" rows="2" maxlength="1000"></textarea></label>

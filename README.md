@@ -16,7 +16,10 @@ Site statique en JavaScript natif (pas de framework, pas de build) + Firebase (A
 - **Liens courts modifiables** : code aléatoire ou personnalisé, destination modifiable à tout moment, expiration, limite d’utilisations, mot de passe (destination chiffrée par SHA-256 du code + mot de passe), page d’avertissement, test sans compter de clic.
 - **Mini-page express** : collez plusieurs adresses (une par ligne) dans le champ « Raccourcir » : URLHub crée une page de liens, son adresse `/@…` et un lien court en une seule action.
 - **QR codes** : formes, couleurs, dégradés, logo, cadres ; exports SVG, PNG (jusqu’à 4096 px) et PDF vectoriel ; test de lecture réel.
-- **Organisation** : dossiers, tags, recherche, filtres, tris, actions en lot, export CSV.
+- **Organisation** : dossiers et **sous-dossiers** (jusqu’à 6 niveaux), tags, recherche, filtres, tris, actions en lot, export CSV.
+  - Création d’un dossier ou d’un sous-dossier depuis la barre latérale, depuis le dossier ouvert (« Nouveau sous-dossier ») ou **directement dans l’éditeur de lien** (bouton à côté du choix du dossier : le nouveau dossier est aussitôt sélectionné).
+  - **Glisser-déposer** : à la souris, attrapez une ligne de lien et déposez-la sur un dossier (barre latérale, fil d’Ariane ou sous-dossiers affichés au-dessus de la liste). Au doigt, utilisez la poignée ⠿ de la ligne : la barre des dossiers s’ouvre automatiquement. Si le lien fait partie de la sélection, toute la sélection est déplacée. Les dossiers se déplacent de la même façon (souris) ou via « Renommer ou déplacer ». Un dossier replié s’ouvre quand on le survole ; Échap annule.
+  - Un dossier affiche ses liens **et ceux de ses sous-dossiers** ; son compteur les inclut. Supprimer un dossier fait remonter son contenu d’un niveau, sans supprimer de lien.
 - **Pages de liens (« link-in-bio »)**
   - **Page complète** à une adresse lisible : `https://huburl.github.io/-/@nom-de-la-page` (adresse proposée à partir du titre, modifiable, réservée par compte). Bouton « Partager », balises de partage, adresse canonique.
   - **Accessible par lien court / QR code** : la page s’affiche directement, sans redirection supplémentaire.
@@ -115,7 +118,7 @@ Dans le lecteur, `window.READER_BASE = "/-/"` (en tête de `index.html` **et** `
 
 ## Modèle de données
 
-- `users/{uid}` : `folders`, `updatedAt`.
+- `users/{uid}` : `folders` (`[{ id, name, color, parentId }]`, `parentId` nul pour un dossier de premier niveau ; 100 dossiers au plus), `updatedAt`. L’arborescence est reconstruite dans le navigateur ; les anciens dossiers sans `parentId` restent au premier niveau, aucune migration ni changement de règles n’est nécessaire.
 - `links/{code}` (**public**, lu par le lecteur) : `ownerId`, `mode` (`url`/`bio`), `destination`, `bioId`, `protected`, `interstitial`, `interstitialText`, `expiresAt`, `maxClicks`, `active`, `clickCount`, `scanCount`, `lastClickAt`, **`collect`** (`{ device, geo, ip, gps }`), `createdAt`, `updatedAt`.
 - `linkMeta/{code}` (**privé**) : `title`, `notes`, `folderId`, `tags`, `destination`, `bioId`, `secretId`, `qr`…
 - `links/{code}/secrets/{sha256}` : destination d’un lien protégé.
