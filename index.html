@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>URLHub</title>
+  <meta name="description" content="Liens courts modifiables, QR codes personnalisés et pages de liens.">
+  <meta name="theme-color" content="#eef1f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121821" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Nunito:wght@500;700&family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&display=swap">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/bio.css">
+  <!-- Matrice des QR codes -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="boot" class="boot" aria-busy="true"><span class="boot-dot"></span></div>
+
+  <!-- ================= Accueil / connexion ================= -->
+  <div id="login" class="landing" hidden>
+    <header class="land-top">
+      <a class="brand brand-land" href="./"><img src="icons/logo.svg" alt="" width="30" height="30"><span>URLHub</span></a>
+      <button id="btn-login-top" class="btn btn-land-ghost" type="button">Se connecter</button>
+    </header>
+
+    <main class="land-hero">
+      <div class="land-copy">
+        <h1 class="land-title">Un lien imprimé.<br>Des destinations qui changent.</h1>
+        <p class="land-lead">Créez un lien court et son QR code une seule fois. Ensuite, changez où il mène quand vous voulez&nbsp;: les affiches, flyers et cartes déjà distribués suivent.</p>
+        <button id="btn-login" class="btn btn-google" type="button">
+          <svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
+          Continuer avec Google
+        </button>
+        <p id="login-error" class="error" role="alert"></p>
+      </div>
+
+      <figure class="switchboard" aria-labelledby="sb-caption">
+        <svg id="sb" viewBox="0 0 640 340" role="group" aria-label="Un QR code relié à trois destinations possibles">
+          <rect class="sb-card" x="8" y="70" width="168" height="200" rx="14"/>
+          <svg id="sb-qr" x="30" y="88" width="124" height="124" viewBox="0 0 100 100"></svg>
+          <text class="sb-code" x="92" y="246" text-anchor="middle"><tspan class="sb-host">/</tspan>xK4p9a</text>
+          <path class="sb-stem" d="M176 170 H222"/>
+          <circle class="sb-joint" cx="222" cy="170" r="7"/>
+          <g class="sb-route" data-i="0" tabindex="0" role="button" aria-pressed="false">
+            <path class="sb-line" d="M222 170 C 280 170, 280 54, 330 54"/>
+            <rect class="sb-dest" x="330" y="28" width="302" height="52" rx="26"/>
+            <text class="sb-label" x="352" y="60">menu-printemps.pdf</text>
+          </g>
+          <g class="sb-route" data-i="1" tabindex="0" role="button" aria-pressed="true">
+            <path class="sb-line" d="M222 170 H330"/>
+            <rect class="sb-dest" x="330" y="144" width="302" height="52" rx="26"/>
+            <text class="sb-label" x="352" y="176">exemple.fr/inscriptions</text>
+          </g>
+          <g class="sb-route" data-i="2" tabindex="0" role="button" aria-pressed="false">
+            <path class="sb-line" d="M222 170 C 280 170, 280 286, 330 286"/>
+            <rect class="sb-dest" x="330" y="260" width="302" height="52" rx="26"/>
+            <text class="sb-label" x="352" y="292">Page de liens, 6 liens</text>
+          </g>
+        </svg>
+        <figcaption id="sb-caption">Même QR code, nouvelle destination. Touchez une voie pour l’aiguiller.</figcaption>
+      </figure>
+    </main>
+
+    <section class="land-more" aria-label="Ce que fait URLHub">
+      <div>
+        <h2>Liens courts</h2>
+        <p>Code aléatoire ou personnalisé, expiration, limite d’utilisations, mot de passe et page d’avertissement.</p>
+      </div>
+      <div>
+        <h2>QR codes</h2>
+        <p>Formes, couleurs, logo et cadre. Export SVG, PNG haute résolution et PDF vectoriel prêt à imprimer.</p>
+      </div>
+      <div>
+        <h2>Pages de liens</h2>
+        <p>Une page légère qui regroupe vos liens, avec sa propre adresse <span class="mono">/@votre-nom</span> et un code d’intégration pour votre site.</p>
+      </div>
+      <div>
+        <h2>Statistiques</h2>
+        <p>Clics et scans sans donnée personnelle. Appareil, localisation ou IP tronquée seulement si vous l’activez et si le visiteur accepte.</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- ================= Application ================= -->
+  <div id="app" class="app" hidden>
+    <header class="topbar">
+      <button id="btn-menu" class="icon-btn only-mobile" type="button" aria-label="Ouvrir le menu" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <a class="brand" href="./"><img src="icons/logo.svg" alt="" width="28" height="28"><span>URLHub</span></a>
+      <div class="search">
+        <input id="search" type="search" placeholder="Rechercher un lien, une destination, un tag" aria-label="Rechercher" autocomplete="off">
+      </div>
+      <div class="user">
+        <button id="btn-user" class="avatar-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Compte">
+          <img id="user-photo" alt="" referrerpolicy="no-referrer">
+          <span id="user-initial"></span>
+        </button>
+        <div id="user-menu" class="menu" role="menu" hidden>
+          <p id="user-name" class="menu-label"></p>
+          <button id="btn-logout" role="menuitem" type="button">Se déconnecter</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="sidebar-backdrop" class="backdrop" hidden></div>
+    <aside id="sidebar" class="sidebar">
+      <nav class="nav" aria-label="Sections">
+        <button type="button" class="nav-item" data-view="links" aria-current="page">Liens<span class="count" id="count-all"></span></button>
+        <button type="button" class="nav-item" data-view="bios">Pages de liens<span class="count" id="count-bios"></span></button>
+        <button type="button" class="nav-item" data-view="stats">Statistiques</button>
+      </nav>
+      <section class="side-section" aria-labelledby="folders-h">
+        <div class="side-head">
+          <h2 id="folders-h">Dossiers</h2>
+          <button id="btn-add-folder" class="icon-btn sm" type="button" aria-label="Nouveau dossier">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <ul id="folder-list" class="folder-list"></ul>
+      </section>
+      <section class="side-section" aria-labelledby="tags-h">
+        <div class="side-head"><h2 id="tags-h">Tags</h2></div>
+        <div id="tag-list" class="chips"></div>
+      </section>
+    </aside>
+
+    <main class="main" id="main">
+      <!-- Liens -->
+      <section id="view-links" class="view">
+        <form id="quick-form" class="quick" autocomplete="off">
+          <label for="quick-url" class="sr-only">Adresse à raccourcir</label>
+          <textarea id="quick-url" rows="1" inputmode="url" placeholder="Collez une adresse à raccourcir, ou plusieurs (une par ligne) pour une mini-page" spellcheck="false"></textarea>
+          <button class="btn btn-primary" type="submit" id="quick-submit">Raccourcir</button>
+        </form>
+        <div id="quick-result" class="quick-result" hidden></div>
+
+        <div class="list-head">
+          <h1 id="list-title">Tous les liens</h1>
+          <div class="list-tools">
+            <select id="filter-status" aria-label="Filtrer par état">
+              <option value="all">Tous les états</option>
+              <option value="on">Actifs</option>
+              <option value="off">Désactivés</option>
+              <option value="expired">Expirés</option>
+              <option value="limit">Limite atteinte</option>
+            </select>
+            <select id="sort" aria-label="Trier">
+              <option value="recent">Plus récents</option>
+              <option value="clicks">Plus utilisés</option>
+              <option value="last">Dernière utilisation</option>
+              <option value="name">Nom</option>
+            </select>
+            <button id="btn-new" class="btn btn-primary" type="button">Nouveau lien</button>
+          </div>
+        </div>
+        <div id="active-filters" class="active-filters"></div>
+
+        <div class="select-row">
+          <label class="check"><input type="checkbox" id="select-all"> <span id="select-label">Tout sélectionner</span></label>
+        </div>
+        <div id="bulk-bar" class="bulk" hidden>
+          <span id="bulk-count" class="bulk-count"></span>
+          <select id="bulk-folder" aria-label="Déplacer vers un dossier"></select>
+          <button type="button" class="btn btn-sm" data-bulk="tag-add">Ajouter un tag</button>
+          <button type="button" class="btn btn-sm" data-bulk="tag-remove">Retirer un tag</button>
+          <button type="button" class="btn btn-sm" data-bulk="enable">Activer</button>
+          <button type="button" class="btn btn-sm" data-bulk="disable">Désactiver</button>
+          <button type="button" class="btn btn-sm" data-bulk="expire">Expiration</button>
+          <button type="button" class="btn btn-sm" data-bulk="limit">Limite</button>
+          <button type="button" class="btn btn-sm" data-bulk="duplicate">Dupliquer</button>
+          <button type="button" class="btn btn-sm" data-bulk="reset">Remettre les compteurs à zéro</button>
+          <button type="button" class="btn btn-sm" data-bulk="csv">Exporter en CSV</button>
+          <button type="button" class="btn btn-sm btn-danger" data-bulk="delete">Supprimer</button>
+        </div>
+
+        <ul id="link-list" class="link-list"></ul>
+        <div id="links-empty" class="empty" hidden></div>
+      </section>
+
+      <!-- Pages de liens -->
+      <section id="view-bios" class="view" hidden>
+        <div class="list-head">
+          <h1>Pages de liens</h1>
+          <div class="list-tools"><button id="btn-new-bio" class="btn btn-primary" type="button">Nouvelle page</button></div>
+        </div>
+        <p class="muted intro">Une page légère qui regroupe plusieurs liens, à placer derrière un lien court ou un QR code.</p>
+        <ul id="bio-list" class="bio-list"></ul>
+        <div id="bios-empty" class="empty" hidden></div>
+      </section>
+
+      <!-- Statistiques -->
+      <section id="view-stats" class="view" hidden>
+        <div class="list-head">
+          <h1>Statistiques</h1>
+          <div class="list-tools">
+            <select id="stats-period" aria-label="Période">
+              <option value="7">7 derniers jours</option>
+              <option value="30" selected>30 derniers jours</option>
+              <option value="90">90 derniers jours</option>
+            </select>
+            <button id="btn-stats-refresh" class="btn" type="button">Actualiser</button>
+          </div>
+        </div>
+        <div id="stats-body" class="stats"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ================= Éditeur de lien ================= -->
+  <dialog id="link-dialog" class="sheet" aria-labelledby="ld-heading">
+    <form id="link-form" class="sheet-form" novalidate>
+      <header class="sheet-head">
+        <div>
+          <h2 id="ld-heading">Nouveau lien</h2>
+          <button type="button" id="ld-short" class="code-tag" hidden></button>
+        </div>
+        <button type="button" class="icon-btn" data-close aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="link" aria-selected="true">Lien</button>
+        <button type="button" role="tab" data-tab="access" aria-selected="false">Accès</button>
+        <button type="button" role="tab" data-tab="data" aria-selected="false">Données</button>
+        <button type="button" role="tab" data-tab="qr" aria-selected="false">QR code</button>
+        <button type="button" role="tab" data-tab="stats" aria-selected="false">Statistiques</button>
+      </div>
+
+      <div class="sheet-body">
+        <section data-panel="link" role="tabpanel">
+          <div class="seg" role="radiogroup" aria-label="Type de destination" id="ld-mode">
+            <button type="button" role="radio" data-value="url" aria-checked="true">Adresse web</button>
+            <button type="button" role="radio" data-value="bio" aria-checked="false">Page de liens</button>
+          </div>
+          <label class="field" data-mode="url">Destination
+            <input id="ld-dest" type="text" inputmode="url" placeholder="https://exemple.fr/une-adresse-longue" spellcheck="false" autocomplete="off">
+            <span class="hint">Modifiable à tout moment : le lien court et le QR code restent les mêmes.</span>
+          </label>
+          <div class="field" data-mode="bio" hidden>
+            <label for="ld-bio">Page de liens</label>
+            <div class="select-row-inline">
+              <select id="ld-bio"></select>
+              <button type="button" class="btn" id="ld-bio-new">Nouvelle page</button>
+            </div>
+            <span class="hint" id="ld-bio-hint"></span>
+          </div>
+          <label class="field">Nom
+            <input id="ld-name" type="text" maxlength="120" placeholder="Visible seulement par vous">
+          </label>
+          <div class="field">
+            <label for="ld-code">Code court</label>
+            <div class="code-input">
+              <span id="ld-prefix" class="prefix"></span>
+              <input id="ld-code" type="text" maxlength="32" spellcheck="false" autocomplete="off" pattern="[A-Za-z0-9_\-]{3,32}">
+              <button type="button" id="ld-regen" class="icon-btn sm" aria-label="Tirer un autre code">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+            <span class="hint" id="ld-code-hint">Lettres, chiffres, « - » et « _ », de 3 à 32 caractères.</span>
+          </div>
+          <div class="row2">
+            <label class="field">Dossier <select id="ld-folder"></select></label>
+            <label class="field">Tags <input id="ld-tags" type="text" placeholder="flyer, salon-2026" autocomplete="off"></label>
+          </div>
+          <label class="field">Notes <textarea id="ld-notes" rows="2" maxlength="1000"></textarea></label>
+        </section>
+
+        <section data-panel="access" role="tabpanel" hidden>
+          <label class="switch"><input type="checkbox" id="ld-active"><span>Lien actif</span></label>
+          <p class="hint">Un lien désactivé affiche « lien indisponible » sans être supprimé.</p>
+
+          <fieldset class="opt">
+            <legend><label class="check"><input type="checkbox" id="ld-exp-on"> Date d’expiration</label></legend>
+            <div class="opt-body" data-for="ld-exp-on">
+              <input id="ld-exp" type="datetime-local">
+            </div>
+          </fieldset>
+
+          <fieldset class="opt">
+            <legend><label class="check"><input type="checkbox" id="ld-max-on"> Nombre maximum d’utilisations</label></legend>
+            <div class="opt-body" data-for="ld-max-on">
+              <input id="ld-max" type="number" min="1" step="1" inputmode="numeric" placeholder="100">
+              <span class="hint">Clics et scans confondus. Le lien devient indisponible une fois la limite atteinte.</span>
+            </div>
+          </fieldset>
+
+          <fieldset class="opt">
+            <legend><label class="check"><input type="checkbox" id="ld-pwd-on"> Mot de passe</label></legend>
+            <div class="opt-body" data-for="ld-pwd-on">
+              <input id="ld-pwd" type="password" autocomplete="new-password" minlength="4" maxlength="128">
+              <span class="hint" id="ld-pwd-hint">La destination n’est lisible qu’avec le bon mot de passe.</span>
+            </div>
+          </fieldset>
+
+          <fieldset class="opt">
+            <legend><label class="check"><input type="checkbox" id="ld-inter-on"> Page intermédiaire</label></legend>
+            <div class="opt-body" data-for="ld-inter-on">
+              <textarea id="ld-inter-text" rows="3" maxlength="280" placeholder="Message affiché avant la redirection (facultatif)"></textarea>
+              <span class="hint">Le visiteur voit la destination et confirme avant d’y aller.</span>
+            </div>
+          </fieldset>
+        </section>
+
+        <section data-panel="data" role="tabpanel" hidden>
+          <p class="data-intro">Par défaut, chaque clic enregistre seulement la date, le type d’appareil, la source (lien ou QR) et le site d’origine. Vous pouvez demander davantage&nbsp;: le visiteur verra alors un écran de consentement avant la redirection, et pourra refuser sans perdre l’accès au lien.</p>
+
+          <div class="collect-list">
+            <label class="switch collect"><input type="checkbox" id="ld-col-device" data-collect="device">
+              <span><b>Appareil</b><small>Système, navigateur, langue, taille d’écran arrondie, fuseau horaire.</small></span></label>
+            <label class="switch collect"><input type="checkbox" id="ld-col-geo" data-collect="geo">
+              <span><b>Localisation approximative</b><small>Pays, région et ville, déduits de l’adresse IP par un service externe.</small></span></label>
+            <label class="switch collect"><input type="checkbox" id="ld-col-ip" data-collect="ip">
+              <span><b>Adresse IP tronquée</b><small>La dernière partie est effacée avant l’enregistrement (ex.&nbsp;203.0.113.0). L’adresse complète n’est jamais stockée.</small></span></label>
+            <label class="switch collect"><input type="checkbox" id="ld-col-gps" data-collect="gps">
+              <span><b>Position précise</b><small>Demandée par le navigateur du visiteur, arrondie à environ 1&nbsp;km. Allonge la redirection de quelques secondes.</small></span></label>
+          </div>
+
+          <div class="consent-preview" id="ld-consent-preview" hidden>
+            <p class="lbl">Ce que verra le visiteur</p>
+            <div class="cp-card">
+              <strong>Avant d’ouvrir ce lien</strong>
+              <p>La personne qui a créé ce lien mesure son audience. Si vous l’acceptez, elle verra aussi&nbsp;:</p>
+              <ul id="ld-consent-list"></ul>
+              <p class="cp-buttons"><span>Refuser et continuer</span><span>Accepter et continuer</span></p>
+            </div>
+          </div>
+          <p class="hint">Les données sont visibles par vous seul, dans l’onglet Statistiques. Vous restez responsable de leur traitement&nbsp;: mentionnez-le dans votre politique de confidentialité.</p>
+        </section>
+
+        <section data-panel="qr" role="tabpanel" hidden>
+          <div id="qr-designer"></div>
+        </section>
+
+        <section data-panel="stats" role="tabpanel" hidden>
+          <div id="ld-stats" class="stats"></div>
+        </section>
+      </div>
+
+      <footer class="sheet-foot">
+        <button type="button" class="btn btn-ghost" id="ld-test">Tester le lien</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Fermer</button>
+        <button type="submit" class="btn btn-primary" id="ld-save">Créer le lien</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ================= Éditeur de page de liens ================= -->
+  <dialog id="bio-dialog" class="sheet sheet-wide" aria-labelledby="bd-heading">
+    <form id="bio-form" class="sheet-form" novalidate>
+      <header class="sheet-head">
+        <h2 id="bd-heading">Page de liens</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="sheet-body bio-editor">
+        <div class="bio-fields">
+          <label class="field">Titre <input id="bd-title" type="text" maxlength="80"></label>
+          <label class="field">Présentation <textarea id="bd-desc" rows="2" maxlength="300"></textarea></label>
+          <div class="field">
+            <span class="lbl">Avatar</span>
+            <div class="avatar-row">
+              <input id="bd-avatar-text" type="text" maxlength="4" placeholder="🔗" aria-label="Emoji ou initiales">
+              <label class="btn btn-ghost file">Image<input id="bd-avatar-file" type="file" accept="image/*" hidden></label>
+              <button type="button" class="btn btn-ghost" id="bd-avatar-clear">Retirer</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bd-slug">Adresse de la page</label>
+            <div class="code-input">
+              <span id="bd-prefix" class="prefix"></span>
+              <input id="bd-slug" type="text" maxlength="40" spellcheck="false" autocomplete="off" placeholder="votre-nom">
+            </div>
+            <span class="hint" id="bd-slug-hint">Lettres minuscules, chiffres et tirets. La page est accessible directement à cette adresse.</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="bd-published"><span>Page publiée</span></label>
+
+          <fieldset>
+            <legend>Thème</legend>
+            <div class="chips" id="bd-presets"></div>
+            <div class="row2">
+              <label class="color"><input type="color" id="bd-bg"> Fond</label>
+              <label class="color"><input type="color" id="bd-text"> Texte</label>
+              <label class="color"><input type="color" id="bd-btn"> Boutons</label>
+              <label class="color"><input type="color" id="bd-btn-text"> Texte des boutons</label>
+            </div>
+            <label class="check"><input type="checkbox" id="bd-grad-on"> Fond en dégradé</label>
+            <label class="color" id="bd-bg2-wrap" hidden><input type="color" id="bd-bg2"> Seconde couleur</label>
+            <span class="lbl">Boutons</span>
+            <div class="seg" id="bd-btnstyle" role="radiogroup" aria-label="Style des boutons">
+              <button type="button" role="radio" data-value="soft">Arrondis</button>
+              <button type="button" role="radio" data-value="pill">Pilules</button>
+              <button type="button" role="radio" data-value="square">Droits</button>
+              <button type="button" role="radio" data-value="outline">Contour</button>
+            </div>
+            <span class="lbl">Police</span>
+            <div class="seg" id="bd-font" role="radiogroup" aria-label="Police">
+              <button type="button" role="radio" data-value="sans">Linéale</button>
+              <button type="button" role="radio" data-value="serif">Serif</button>
+              <button type="button" role="radio" data-value="rounded">Ronde</button>
+              <button type="button" role="radio" data-value="mono">Machine</button>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Contenu</legend>
+            <ul id="bd-items" class="bd-items"></ul>
+            <div class="row-btns">
+              <button type="button" class="btn" id="bd-add-link">Ajouter un lien</button>
+              <button type="button" class="btn btn-ghost" id="bd-add-header">Ajouter un intertitre</button>
+            </div>
+            <p class="hint">Astuce : utilisez vos liens courts URLHub ici pour suivre les clics de chaque bouton.</p>
+          </fieldset>
+        </div>
+        <div class="bio-phone" aria-label="Aperçu">
+          <div class="phone"><div id="bd-preview" class="phone-screen"></div></div>
+        </div>
+      </div>
+      <footer class="sheet-foot">
+        <button type="button" class="btn btn-danger-ghost" id="bd-delete">Supprimer</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" id="bd-embed">Intégrer</button>
+        <button type="button" class="btn btn-ghost" id="bd-open">Ouvrir la page</button>
+        <button type="button" class="btn btn-ghost" data-close>Fermer</button>
+        <button type="submit" class="btn btn-primary" id="bd-save">Enregistrer</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ================= Intégration d'une page de liens ================= -->
+  <dialog id="embed-dialog" class="sheet" aria-labelledby="em-heading">
+    <form class="sheet-form" method="dialog">
+      <header class="sheet-head">
+        <div>
+          <h2 id="em-heading">Partager et intégrer</h2>
+          <p class="muted small" id="em-sub"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="sheet-body embed-body">
+        <div class="embed-controls">
+          <div class="field">
+            <span class="lbl">Page complète</span>
+            <div class="copy-line"><input id="em-page" type="text" readonly><button type="button" class="btn" data-copy="em-page">Copier</button></div>
+            <span class="hint">À partager telle quelle, dans une bio de réseau social ou une signature d’e-mail.</span>
+          </div>
+
+          <span class="lbl">Version intégrée</span>
+          <div class="row2">
+            <label class="field">Largeur maximale (px) <input id="em-width" type="number" min="240" max="1200" step="10" value="420"></label>
+            <label class="field">Hauteur (px) <input id="em-height" type="number" min="200" max="2000" step="10" value="560"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="em-auto" checked> Ajuster la hauteur au contenu (ajoute un petit script)</label>
+          <label class="check"><input type="checkbox" id="em-newtab" checked> Ouvrir les liens dans un nouvel onglet</label>
+          <label class="check"><input type="checkbox" id="em-clear"> Fond transparent (prend le fond de votre site)</label>
+          <label class="check"><input type="checkbox" id="em-round" checked> Coins arrondis</label>
+
+          <div class="field">
+            <span class="lbl">Code d’intégration</span>
+            <textarea id="em-code" rows="7" readonly spellcheck="false"></textarea>
+            <div class="row-btns"><button type="button" class="btn btn-primary" data-copy="em-code">Copier le code</button></div>
+            <span class="hint">Collez-le dans un bloc HTML de votre site (WordPress, Wix, Webflow, Squarespace…). La page intégrée se met à jour quand vous la modifiez ici.</span>
+          </div>
+        </div>
+        <div class="embed-preview">
+          <span class="lbl">Aperçu</span>
+          <div class="embed-stage" id="em-stage"></div>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ================= Boîte de dialogue générique ================= -->
+  <dialog id="ask-dialog" class="mini" aria-labelledby="ask-title">
+    <form id="ask-form" method="dialog">
+      <h2 id="ask-title"></h2>
+      <p id="ask-text"></p>
+      <div id="ask-field"></div>
+      <div class="mini-foot">
+        <button type="button" class="btn btn-ghost" value="cancel" id="ask-cancel">Annuler</button>
+        <button type="submit" class="btn btn-primary" value="ok" id="ask-ok">Valider</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,255 @@
+rules_version = '2';
+
+// URLHub — règles de sécurité Firestore.
+// Principes :
+//  - les données d'organisation (noms, notes, dossiers, tags, réglages QR) ne sont lisibles que par leur propriétaire ;
+//  - le document public d'un lien n'est lisible QUE s'il est actif, non expiré et sous sa limite d'utilisations ;
+//  - un lien protégé n'expose sa destination que via un document dont l'identifiant dépend du mot de passe ;
+//  - un visiteur anonyme ne peut qu'incrémenter de 1 un compteur et ajouter une ligne d'historique strictement contrôlée.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function linkPath(code) {
+      return /databases/$(database)/documents/links/$(code);
+    }
+
+    // Lien utilisable par un visiteur (actif, non expiré, limite non atteinte)
+    function isLive(d) {
+      return d.get('active', true) == true
+        && (d.get('expiresAt', null) == null || request.time < d.expiresAt)
+        && (d.get('maxClicks', null) == null
+            || d.get('clickCount', 0) + d.get('scanCount', 0) < d.maxClicks);
+    }
+
+    // Propriétaire du lien `code`, avant ou après l'écriture en cours (création ou suppression groupées)
+    function ownsLink(code) {
+      return signedIn() && (
+        (exists(linkPath(code)) && get(linkPath(code)).data.ownerId == request.auth.uid)
+        || (existsAfter(linkPath(code)) && getAfter(linkPath(code)).data.ownerId == request.auth.uid)
+      );
+    }
+
+    function optString(v, max) {
+      return v == null || (v is string && v.size() <= max);
+    }
+
+    // Champs d'un document public de lien écrit par son propriétaire
+    // Collecte détaillée activée par le propriétaire (chaque option est un booléen)
+    function validCollect(c) {
+      return c == null || (c is map
+        && c.keys().hasOnly(['device', 'geo', 'ip', 'gps'])
+        && c.get('device', false) is bool && c.get('geo', false) is bool
+        && c.get('ip', false) is bool && c.get('gps', false) is bool);
+    }
+
+    function validLink(d) {
+      return d.keys().hasOnly(['ownerId', 'mode', 'destination', 'bioId', 'protected', 'interstitial',
+          'interstitialText', 'expiresAt', 'maxClicks', 'active', 'clickCount', 'scanCount',
+          'lastClickAt', 'collect', 'createdAt', 'updatedAt'])
+        && validCollect(d.get('collect', null))
+        && d.mode in ['url', 'bio']
+        && optString(d.destination, 2048)
+        && optString(d.bioId, 64)
+        && d.protected is bool
+        && d.interstitial is bool
+        && optString(d.interstitialText, 280)
+        && (d.expiresAt == null || d.expiresAt is timestamp)
+        && (d.maxClicks == null || (d.maxClicks is int && d.maxClicks >= 1))
+        && d.active is bool
+        && d.clickCount is int && d.clickCount >= 0
+        && d.scanCount is int && d.scanCount >= 0
+        // Un lien protégé ne porte jamais sa destination en clair
+        && (d.protected == false || (d.destination == null && d.bioId == null));
+    }
+
+    // Passage d'un visiteur : +1 sur un seul compteur et horodatage serveur, rien d'autre
+    function isPublicHit() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let c0 = before.get('clickCount', 0);
+      let s0 = before.get('scanCount', 0);
+      return isLive(before)
+        && after.diff(before).affectedKeys().hasOnly(['clickCount', 'scanCount', 'lastClickAt'])
+        && ((after.clickCount == c0 + 1 && after.get('scanCount', 0) == s0)
+            || (after.scanCount == s0 + 1 && after.get('clickCount', 0) == c0))
+        && after.lastClickAt == request.time;
+    }
+
+    // ------------------------------------------------------------------ comptes
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['folders', 'updatedAt'])
+        && request.resource.data.folders is list
+        && request.resource.data.folders.size() <= 100;
+    }
+
+    // ------------------------------------------------------------------ liens (public)
+    match /links/{code} {
+      // resource == null : permet de vérifier qu'un code est libre (sans rien révéler d'autre)
+      allow get: if resource == null
+        || (signedIn() && resource.data.ownerId == request.auth.uid)
+        || isLive(resource.data);
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if signedIn()
+        && code.matches('^[A-Za-z0-9_-]{3,32}$')
+        && request.resource.data.ownerId == request.auth.uid
+        && validLink(request.resource.data)
+        && request.resource.data.clickCount == 0
+        && request.resource.data.scanCount == 0;
+
+      allow update: if (
+          signedIn()
+          && resource.data.ownerId == request.auth.uid
+          && request.resource.data.ownerId == resource.data.ownerId
+          && validLink(request.resource.data)
+          // Le propriétaire peut remettre les compteurs à zéro, pas les gonfler
+          && (request.resource.data.clickCount == resource.data.get('clickCount', 0) || request.resource.data.clickCount == 0)
+          && (request.resource.data.scanCount == resource.data.get('scanCount', 0) || request.resource.data.scanCount == 0)
+        ) || isPublicHit();
+
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      // Destination d'un lien protégé : identifiant = SHA-256(code + mot de passe).
+      // Lecture directe uniquement (jamais de liste) : impossible sans connaître le mot de passe.
+      match /secrets/{secretId} {
+        allow get: if isLive(get(linkPath(code)).data) || ownsLink(code);
+        allow list: if false;
+        allow create, update: if ownsLink(code)
+          && secretId.matches('^[0-9a-f]{64}$')
+          && request.resource.data.keys().hasOnly(['destination', 'bioId'])
+          && optString(request.resource.data.destination, 2048)
+          && optString(request.resource.data.bioId, 64);
+        allow delete: if ownsLink(code);
+      }
+
+      // Historique des clics et scans.
+      // Champs de base : aucune donnée personnelle (date, type d'appareil, source, domaine d'origine).
+      // Champs détaillés : acceptés UNIQUEMENT si le propriétaire a activé l'option correspondante
+      // sur le lien ET si le visiteur a donné son consentement (consent == 'granted').
+      match /clicks/{clickId} {
+        allow create: if exists(linkPath(code))
+          && isLive(get(linkPath(code)).data)
+          && validClick(request.resource.data, get(linkPath(code)).data.get('collect', {}))
+          && request.resource.data.at == request.time
+          && request.resource.data.device in ['mobile', 'tablette', 'ordinateur']
+          && request.resource.data.source in ['link', 'qr']
+          && optString(request.resource.data.referrer, 100)
+          && request.resource.data.ownerId == get(linkPath(code)).data.ownerId
+          && request.resource.data.code == code;
+        allow read, delete: if ownsLink(code);
+        allow update: if false;
+      }
+    }
+
+    function optNum(v, lo, hi) {
+      return v == null || ((v is float || v is int) && v >= lo && v <= hi);
+    }
+
+    function validClick(d, c0) {
+      let c = c0 == null ? {} : c0;
+      let extras = ['os', 'browser', 'lang', 'screen', 'tz', 'country', 'region', 'city', 'ip', 'lat', 'lng'];
+      let allowed = ['at', 'device', 'source', 'referrer', 'ownerId', 'code', 'purgeAt', 'consent']
+        .concat(c.get('device', false) == true ? ['os', 'browser', 'lang', 'screen', 'tz'] : [])
+        .concat(c.get('geo', false) == true ? ['country', 'region', 'city'] : [])
+        .concat(c.get('ip', false) == true ? ['ip'] : [])
+        .concat(c.get('gps', false) == true ? ['lat', 'lng'] : []);
+      return d.keys().hasOnly(allowed)
+        && (!d.keys().hasAny(extras) || d.get('consent', null) == 'granted')
+        && (d.get('consent', null) == null || d.consent in ['granted', 'denied'])
+        && (d.get('purgeAt', null) == null || (d.purgeAt is timestamp && d.purgeAt > request.time))
+        && optString(d.get('os', null), 30) && optString(d.get('browser', null), 30)
+        && optString(d.get('lang', null), 20) && optString(d.get('screen', null), 20)
+        && optString(d.get('tz', null), 60)
+        && optString(d.get('country', null), 60) && optString(d.get('region', null), 80)
+        && optString(d.get('city', null), 80)
+        // IP tronquée uniquement : IPv4 terminée par .0, IPv6 réduite au préfixe /48 (« :: » final)
+        && (d.get('ip', null) == null || (d.ip is string && d.ip.size() <= 45
+            && (d.ip.matches('^[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.]0$') || d.ip.matches('^[0-9a-f:]+::$'))))
+        && optNum(d.get('lat', null), -90, 90) && optNum(d.get('lng', null), -180, 180);
+    }
+
+    // Statistiques globales (requête de groupe sur tous les « clicks » du compte)
+    match /{path=**}/clicks/{clickId} {
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------ données privées des liens
+    match /linkMeta/{code} {
+      allow read: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && ownsLink(code)
+        && validMeta(request.resource.data);
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && validMeta(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      function validMeta(d) {
+        return d.keys().hasOnly(['ownerId', 'title', 'notes', 'folderId', 'tags', 'destination', 'bioId',
+            'secretId', 'qr', 'createdAt', 'updatedAt'])
+          && optString(d.title, 120)
+          && optString(d.notes, 1000)
+          && optString(d.folderId, 64)
+          && d.tags is list && d.tags.size() <= 20
+          && optString(d.destination, 2048)
+          && optString(d.secretId, 64)
+          && (d.qr == null || d.qr is map);
+      }
+    }
+
+    // ------------------------------------------------------------------ pages de liens
+    match /bios/{bioId} {
+      allow get: if resource == null
+        || (signedIn() && resource.data.ownerId == request.auth.uid)
+        || resource.data.get('published', true) == true;
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn()
+        && bioId.matches('^[A-Za-z0-9]{10,40}$')
+        && request.resource.data.ownerId == request.auth.uid
+        && validBio(request.resource.data);
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && validBio(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      function validBio(d) {
+        return d.keys().hasOnly(['ownerId', 'title', 'description', 'avatar', 'theme', 'items',
+            'published', 'slug', 'createdAt', 'updatedAt'])
+          && (d.get('slug', null) == null || (d.slug is string && d.slug.matches('^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$')))
+          && optString(d.title, 80)
+          && optString(d.description, 300)
+          && optString(d.avatar, 120000)
+          && d.theme is map
+          && d.items is list && d.items.size() <= 50
+          && d.published is bool;
+      }
+    }
+
+    // ------------------------------------------------------------------ adresses publiques des pages (/@slug)
+    // Un slug est réservé par un seul compte ; il pointe vers une page de ce compte.
+    match /bioSlugs/{slug} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && slug.matches('^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$')
+        && request.resource.data.keys().hasOnly(['ownerId', 'bioId'])
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.bioId is string
+        && (getAfter(/databases/$(database)/documents/bios/$(request.resource.data.bioId)).data.ownerId == request.auth.uid);
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['ownerId', 'bioId'])
+        && request.resource.data.ownerId == request.auth.uid
+        && (getAfter(/databases/$(database)/documents/bios/$(request.resource.data.bioId)).data.ownerId == request.auth.uid);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+  }
+}
