@@ -205,6 +205,36 @@ service cloud.firestore {
       }
     }
 
+    // ------------------------------------------------------------------ QR codes statiques (privés)
+    // Wi-Fi, contact, événement, e-mail, SMS, position : contenu encodé directement dans le code.
+    // Jamais lus par le lecteur public. La clé d'un réseau Wi-Fi n'est jamais acceptée.
+    match /qrcodes/{qrId} {
+      allow read: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn()
+        && qrId.matches('^[A-Za-z0-9]{10,40}$')
+        && request.resource.data.ownerId == request.auth.uid
+        && validQr(request.resource.data);
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.type == resource.data.type
+        && validQr(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      function validQr(d) {
+        return d.keys().hasOnly(['ownerId', 'type', 'title', 'notes', 'folderId', 'tags', 'data', 'qr',
+            'createdAt', 'updatedAt'])
+          && d.type in ['wifi', 'vcard', 'event', 'email', 'sms', 'geo']
+          && optString(d.title, 120)
+          && optString(d.notes, 1000)
+          && optString(d.folderId, 64)
+          && d.tags is list && d.tags.size() <= 20
+          && d.data is map && d.data.size() <= 20
+          && (d.type != 'wifi' || !d.data.keys().hasAny(['password', 'key', 'psk']))
+          && (d.qr == null || d.qr is map);
+      }
+    }
+
     // ------------------------------------------------------------------ pages de liens
     match /bios/{bioId} {
       allow get: if resource == null

@@ -6,12 +6,14 @@ import {
   bulkUpdate, deleteLinks, fetchClicks, fetchRecentClicks,
 } from "./links.js";
 import { watchFolders, saveFolders, newFolder, folderTree, MAX_FOLDERS, MAX_DEPTH } from "./folders.js";
-import { watchBios, newBio, saveBio, deleteBio, checkSlug, suggestSlug, quickBioFromUrls } from "./bios.js";
+import { watchBios, newBio, saveBio, deleteBio, checkSlug, suggestSlug } from "./bios.js";
 import { renderBioHtml, THEME_PRESETS, DEFAULT_THEME } from "./bio-render.js";
 import { createQrDesigner } from "./qr-designer.js";
 import { renderQrSvg } from "./qr-render.js";
 import { aggregate, dailyChartSvg, breakdownHtml, recentListHtml, detailsHtml } from "./stats.js";
-import { WIFI_SECURITY, EMPTY_WIFI, wifiPayload, maskedWifiPayload, validateWifi, wifiFilename, printWifiCard } from "./wifi.js";
+import { printWifiCard } from "./wifi.js";
+import { QR_TYPES, QR_TYPE_KEYS, ITEM_TYPES, TYPE_LABEL, TYPE_ICONS, searchText, parseCoords } from "./qrtypes.js";
+import { watchQrCodes, saveQrCode, duplicateQrCode, bulkUpdateQrCodes, deleteQrCodes } from "./qrcodes.js";
 import { COLLECT_KEYS, COLLECT_LABELS, normalizeCollect, collectEnabled } from "./collect.js";
 import {
   escapeHtml, normalizeUrl, hostOf, shortUrl, qrUrl, bioUrl, siteBase, randomCode, toast, copyText,
@@ -29,21 +31,21 @@ if (window.top !== window.self) {
 // ---------------------------------------------------------------- état
 const state = {
   user: null,
-  links: [],
+  links: [],          // liens courts (et liens vers une page de liens)
+  qrs: [],            // QR codes statiques : Wi-Fi, contact, événement, e-mail, SMS, position
   folders: [],
   bios: [],
   view: "links",
   folder: "all",      // all | none | id de dossier
   tag: null,
   search: "",
+  type: "all",        // all | url | bio | wifi | vcard | event | email | sms | geo
   status: "all",
   sort: "recent",
   selected: new Set(),
-  loaded: { links: false },
+  loaded: { links: false, qrs: false },
   collapsed: loadCollapsed(), // dossiers repliés dans la barre latérale (mémorisé sur l'appareil)
 };
-// QR codes Wi-Fi : état en mémoire uniquement (voir la section « QR codes Wi-Fi »)
-const wifiView = { data: { ...EMPTY_WIFI }, valid: false, designer: null };
 // Glisser-déposer (liens vers dossiers, dossiers dans dossiers) : voir la fin du fichier
 const dnd = { pending: null, active: false, kind: null, ids: [], ghost: null, targetId: null, lastX: 0, lastY: 0,
   expandTimer: 0, expandId: null, openedSidebar: false, scrollDir: 0, raf: 0, justDropped: false };
@@ -61,6 +63,13 @@ function saveCollapsed() {
   try { localStorage.setItem("urlhub.collapsed", JSON.stringify([...state.collapsed])); } catch { /* stockage indisponible */ }
 }
 let unsubs = [];
+
+// La liste « Liens » réunit liens courts et QR codes statiques. Chaque élément porte :
+//  key  : identifiant unique dans la liste (code court, ou « qr:id ») ;
+//  kind : "link" ou "qr" ;
+//  type : url | bio | wifi | vcard | event | email | sms | geo.
+const allItems = () => [...state.links, ...state.qrs];
+const itemByKey = (key) => (key.startsWith("qr:") ? state.qrs.find((q) => q.key === key) : state.links.find((l) => l.code === key));
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -166,8 +175,9 @@ function stopApp() {
   unsubs = [];
   state.user = null;
   state.links = [];
+  state.qrs = [];
   state.selected.clear();
-  clearWifi();
+  forgetQrSecrets();
   showOnly("login");
   drawHeroQr();
 }
@@ -195,9 +205,15 @@ function startApp(user) {
   unsubs.forEach((u) => u());
   unsubs = [
     watchLinks(user.uid, (list) => {
-      state.links = list;
+      state.links = list.map((l) => ({ ...l, key: l.code, kind: "link", type: l.mode === "bio" ? "bio" : "url" }));
       state.loaded.links = true;
-      for (const c of [...state.selected]) if (!list.some((l) => l.code === c)) state.selected.delete(c);
+      pruneSelection();
+      renderAll();
+    }, onDataError),
+    watchQrCodes(user.uid, (list) => {
+      state.qrs = list.map((q) => ({ ...q, key: "qr:" + q.id, kind: "qr" }));
+      state.loaded.qrs = true;
+      pruneSelection();
       renderAll();
     }, onDataError),
     watchFolders(user.uid, (folders) => {
@@ -213,6 +229,10 @@ function startApp(user) {
   renderAll();
 }
 
+function pruneSelection() {
+  for (const k of [...state.selected]) if (!itemByKey(k)) state.selected.delete(k);
+}
+
 function renderAll() {
   if (!state.user) return;
   renderSidebar();
@@ -224,9 +244,8 @@ function renderAll() {
 function setView(view) {
   state.view = view;
   $$(".nav-item").forEach((b) => b.toggleAttribute("aria-current", b.dataset.view === view));
-  ["links", "bios", "wifi", "stats"].forEach((v) => { $("#view-" + v).hidden = v !== view; });
+  ["links", "bios", "stats"].forEach((v) => { $("#view-" + v).hidden = v !== view; });
   if (view === "stats") loadGlobalStats();
-  if (view === "wifi") wifiView.designer?.refresh();
   closeSidebar();
   $("#main").scrollTo?.(0, 0);
 }
@@ -435,14 +454,15 @@ async function promptNewFolder(parentId = null) {
 
 // ---------------------------------------------------------------- barre latérale
 function renderSidebar() {
-  const counts = { all: state.links.length, none: 0 };
-  for (const l of state.links) {
+  const items = allItems();
+  const counts = { all: items.length, none: 0 };
+  for (const l of items) {
     const fid = l.folderId && tree.byId.has(l.folderId) ? l.folderId : null;
     if (!fid) { counts.none++; continue; }
     // Le nombre affiché d'un dossier inclut ses sous-dossiers
     for (let x = fid; x; x = tree.parentOf(x)) counts[x] = (counts[x] || 0) + 1;
   }
-  $("#count-all").textContent = state.links.length || "";
+  $("#count-all").textContent = items.length || "";
   $("#count-bios").textContent = state.bios.length || "";
 
   const current = (id) => (state.folder === id && state.view === "links" ? 'aria-current="true"' : "");
@@ -477,16 +497,16 @@ function renderSidebar() {
     </li>`;
   };
   $("#folder-list").innerHTML =
-    fixed("all", "Tous les liens", "", counts.all) +
+    fixed("all", "Tout", "", counts.all) +
     fixed("none", "Sans dossier", "transparent", counts.none) +
     tree.flat((f) => state.collapsed.has(f.id)).map(node).join("");
 
   const tagCounts = {};
-  state.links.forEach((l) => l.tags.forEach((t) => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
+  items.forEach((l) => l.tags.forEach((t) => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
   const tags = Object.entries(tagCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   $("#tag-list").innerHTML = tags.length
     ? tags.map(([t, n]) => `<button type="button" class="chip" data-tag="${escapeHtml(t)}" aria-pressed="${state.tag === t}">#${escapeHtml(t)} <span class="count">${n}</span></button>`).join("")
-    : `<p class="muted small">Ajoutez des tags à vos liens pour les filtrer ici.</p>`;
+    : `<p class="muted small">Ajoutez des tags à vos liens et QR codes pour les filtrer ici.</p>`;
 
   // Options de dossiers dans les sélecteurs (arborescence indentée)
   const folderOptions = folderOptionsHtml();
@@ -495,6 +515,10 @@ function renderSidebar() {
   const cur = ldFolder.value;
   ldFolder.innerHTML = `<option value="">Aucun</option>${folderOptions}`;
   ldFolder.value = tree.byId.has(cur) ? cur : "";
+  const qdFolder = $("#qd-folder");
+  const qcur = qdFolder.value;
+  qdFolder.innerHTML = `<option value="">Aucun</option>${folderOptions}`;
+  qdFolder.value = tree.byId.has(qcur) ? qcur : "";
 
   if (dnd.active) requestAnimationFrame(() => dragMove(dnd.lastX, dnd.lastY));
 }
@@ -550,19 +574,19 @@ $("#folder-list").addEventListener("click", async (e) => {
     if (!f) return;
     const parentId = tree.parentOf(f.id);
     const pname = parentId ? tree.byId.get(parentId).name : "";
-    const inside = state.links.filter((l) => l.folderId === f.id);
+    const inside = allItems().filter((l) => l.folderId === f.id);
     const kids = tree.children(f.id);
     const lines = [];
-    if (inside.length) lines.push(`${inside.length} lien(s) passent dans « ${parentId ? pname : "Sans dossier"} »`);
+    if (inside.length) lines.push(`${inside.length} élément(s) passent dans « ${parentId ? pname : "Sans dossier"} »`);
     if (kids.length) lines.push(`${kids.length} sous-dossier(s) ${parentId ? `remontent dans « ${pname} »` : "remontent au premier niveau"}`);
     const ok = await ask({
       title: `Supprimer « ${f.name} » ?`,
-      text: lines.length ? `Ses ${lines.join(", ses ")}. Aucun lien n’est supprimé.` : "Le dossier est vide.",
+      text: lines.length ? `Ses ${lines.join(", ses ")}. Aucun lien ni QR code n’est supprimé.` : "Le dossier est vide.",
       ok: "Supprimer le dossier", danger: true,
     });
     if (!ok) return;
     try {
-      if (inside.length) await bulkUpdate(inside, { folderId: parentId });
+      if (inside.length) await bulkMeta(inside, { folderId: parentId });
       const next = state.folders
         .filter((x) => x.id !== f.id)
         .map((x) => (tree.parentOf(x.id) === f.id ? { ...x, parentId } : x));
@@ -601,33 +625,51 @@ $("#tag-list").addEventListener("click", (e) => {
   renderAll();
 });
 
-// ---------------------------------------------------------------- liste des liens
+// ---------------------------------------------------------------- liste des liens et QR codes
 function folderOf(l) {
   return state.folders.find((f) => f.id === l.folderId) || null;
 }
 
-function visibleLinks() {
-  let list = state.links;
+/** Résumé d'une ligne du contenu d'un QR code statique. */
+function qrSummary(q) {
+  return QR_TYPES[q.type]?.summary(q.data) || "";
+}
+function itemName(it) {
+  if (it.kind === "qr") return it.title || QR_TYPES[it.type].defaultTitle(it.data) || TYPE_LABEL[it.type];
+  return it.title || hostOf(it.destination) || it.code;
+}
+
+/** Texte cherché : nom, code, destination, notes, tags… et le contenu des QR codes (jamais une clé Wi-Fi). */
+function haystack(it) {
+  if (it.kind === "qr") {
+    return [it.title, it.notes, TYPE_LABEL[it.type], qrSummary(it), searchText(it.type, it.data), ...it.tags].join(" ");
+  }
+  const bio = it.bioId ? state.bios.find((b) => b.id === it.bioId) : null;
+  return [it.code, shortUrl(it.code), it.title, it.destination, it.notes, bio?.title || "", bio?.slug || "", TYPE_LABEL[it.type], ...it.tags].join(" ");
+}
+const fold = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+/** Éléments visibles. `withType: false` ignore le filtre par type (pour compter chaque type). */
+function visibleItems({ withType = true } = {}) {
+  let list = allItems();
   if (state.folder === "none") list = list.filter((l) => !folderOf(l));
   else if (state.folder !== "all") {
     const scope = folderScope(state.folder);
     list = list.filter((l) => scope.has(l.folderId));
   }
   if (state.tag) list = list.filter((l) => l.tags.includes(state.tag));
-  if (state.status !== "all") list = list.filter((l) => linkStatus(l).key === state.status);
-  const q = state.search.trim().toLowerCase();
-  if (q) {
-    list = list.filter((l) => {
-      const bio = l.bioId ? state.bios.find((b) => b.id === l.bioId)?.title || "" : "";
-      return [l.code, l.title, l.destination, l.notes, bio, ...l.tags].join(" ").toLowerCase().includes(q);
-    });
-  }
+  // Les QR codes statiques n'ont pas d'état : ils comptent comme « actifs »
+  if (state.status !== "all") list = list.filter((l) => (l.kind === "qr" ? "on" : linkStatus(l).key) === state.status);
+  const words = fold(state.search).split(/\s+/).filter(Boolean);
+  if (words.length) list = list.filter((l) => { const h = fold(haystack(l)); return words.every((w) => h.includes(w)); });
+  if (withType && state.type !== "all") list = list.filter((l) => l.type === state.type);
   const time = (v) => toDate(v)?.getTime() || 0;
+  const uses = (l) => (l.kind === "qr" ? -1 : l.clickCount + l.scanCount);
   const sorters = {
     recent: (a, b) => time(b.createdAt) - time(a.createdAt),
-    clicks: (a, b) => (b.clickCount + b.scanCount) - (a.clickCount + a.scanCount),
+    clicks: (a, b) => uses(b) - uses(a),
     last: (a, b) => time(b.lastClickAt) - time(a.lastClickAt),
-    name: (a, b) => (a.title || a.code).localeCompare(b.title || b.code, "fr"),
+    name: (a, b) => itemName(a).localeCompare(itemName(b), "fr"),
   };
   return [...list].sort(sorters[state.sort]);
 }
@@ -640,10 +682,21 @@ function destinationLabel(l) {
   return { text: l.destination, href: l.destination };
 }
 
+function metaLine(l) {
+  const folder = folderOf(l);
+  return `
+      <p class="lr-meta">
+        ${folder && folder.id !== state.folder ? `<span class="folder-pill" title="${escapeHtml(tree.path(folder.id))}"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(tree.path(folder.id, " / "))}</span>` : ""}
+        ${l.tags.map((t) => `<button type="button" class="tag" data-filter-tag="${escapeHtml(t)}">#${escapeHtml(t)}</button>`).join("")}
+        <span class="muted">Créé ${relativeTime(l.createdAt)}</span>
+      </p>`;
+}
+
+const typePill = (type) => `<span class="type-pill type-${type}">${TYPE_ICONS[type]}${escapeHtml(TYPE_LABEL[type])}</span>`;
+
 function linkRow(l) {
   const st = linkStatus(l);
   const dest = destinationLabel(l);
-  const folder = folderOf(l);
   const exp = toDate(l.expiresAt);
   const badges = [
     st.key !== "on" ? `<span class="badge badge-${st.key}">${st.label}</span>` : "",
@@ -653,12 +706,13 @@ function linkRow(l) {
     l.maxClicks ? `<span class="badge" title="Limite d’utilisations">${ICONS.cap}${l.clickCount + l.scanCount}/${l.maxClicks}</span>` : "",
     collectEnabled(l.collect) ? `<span class="badge badge-data" title="Collecte détaillée avec consentement : ${escapeHtml(COLLECT_KEYS.filter((k) => l.collect[k]).map((k) => COLLECT_SHORT[k]).join(", "))}">${ICONS.chart}Données</span>` : "",
   ].join("");
-  const checked = state.selected.has(l.code);
+  const checked = state.selected.has(l.key);
   return `
-  <li class="link-row ${checked ? "is-selected" : ""} status-${st.key}" data-code="${escapeHtml(l.code)}">
-    <label class="sel"><input type="checkbox" data-sel ${checked ? "checked" : ""} aria-label="Sélectionner ${escapeHtml(l.title || l.code)}"></label>
+  <li class="link-row ${checked ? "is-selected" : ""} status-${st.key}" data-key="${escapeHtml(l.key)}">
+    <label class="sel"><input type="checkbox" data-sel ${checked ? "checked" : ""} aria-label="Sélectionner ${escapeHtml(itemName(l))}"></label>
     <div class="lr-main">
       <div class="lr-top">
+        ${typePill(l.type)}
         <button type="button" class="code-tag" data-act="copy" title="Copier le lien court">
           <span class="ct-host">${escapeHtml(displayHost())}/</span><span class="ct-code">${escapeHtml(l.code)}</span>${ICONS.copy}
         </button>
@@ -666,11 +720,7 @@ function linkRow(l) {
       </div>
       <p class="lr-title">${escapeHtml(l.title || hostOf(l.destination) || "Sans nom")}</p>
       <p class="lr-dest">${l.mode === "bio" ? ICONS.page : ICONS.link}<span>${escapeHtml(dest.text || "")}</span></p>
-      <p class="lr-meta">
-        ${folder && folder.id !== state.folder ? `<span class="folder-pill" title="${escapeHtml(tree.path(folder.id))}"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(tree.path(folder.id, " / "))}</span>` : ""}
-        ${l.tags.map((t) => `<button type="button" class="tag" data-filter-tag="${escapeHtml(t)}">#${escapeHtml(t)}</button>`).join("")}
-        <span class="muted">Créé ${relativeTime(l.createdAt)}</span>
-      </p>
+      ${metaLine(l)}
     </div>
     <div class="lr-stats" title="Dernière utilisation : ${escapeHtml(relativeTime(l.lastClickAt))}">
       <span class="n n-link"><b>${l.clickCount}</b> clic${l.clickCount > 1 ? "s" : ""}</span>
@@ -687,16 +737,58 @@ function linkRow(l) {
   </li>`;
 }
 
+function qrRow(q) {
+  const checked = state.selected.has(q.key);
+  const summary = qrSummary(q);
+  const name = itemName(q);
+  const needsKey = q.type === "wifi" && q.data.security !== "nopass";
+  return `
+  <li class="link-row qr-row ${checked ? "is-selected" : ""}" data-key="${escapeHtml(q.key)}">
+    <label class="sel"><input type="checkbox" data-sel ${checked ? "checked" : ""} aria-label="Sélectionner ${escapeHtml(name)}"></label>
+    <div class="lr-main">
+      <div class="lr-top">
+        ${typePill(q.type)}
+        ${needsKey ? `<span class="badge" title="La clé n’est pas enregistrée : ressaisissez-la pour exporter">${ICONS.lock}Clé non enregistrée</span>` : ""}
+      </div>
+      <p class="lr-title">${escapeHtml(name)}</p>
+      ${summary && summary !== name ? `<p class="lr-dest">${TYPE_ICONS[q.type]}<span>${escapeHtml(summary)}</span></p>` : ""}
+      ${metaLine(q)}
+    </div>
+    <div class="lr-stats lr-static" title="Contenu encodé directement dans le QR code : pas de statistiques">
+      <span class="muted">QR statique</span>
+    </div>
+    <div class="lr-actions">
+      <span class="icon-btn grip" data-grip title="Glisser vers un dossier" aria-hidden="true">${ICONS.grip}</span>
+      <button type="button" class="icon-btn" data-act="qr" aria-label="QR code" title="QR code">${ICONS.qr}</button>
+      <button type="button" class="icon-btn" data-act="edit" aria-label="Modifier" title="Modifier">${ICONS.edit}</button>
+      <button type="button" class="icon-btn" data-act="dup" aria-label="Dupliquer" title="Dupliquer">${ICONS.dup}</button>
+      <button type="button" class="icon-btn danger" data-act="delete" aria-label="Supprimer" title="Supprimer">${ICONS.trash}</button>
+    </div>
+  </li>`;
+}
+
+function renderTypeFilter() {
+  const base = visibleItems({ withType: false });
+  const counts = {};
+  base.forEach((l) => { counts[l.type] = (counts[l.type] || 0) + 1; });
+  // Un type sans élément dans la vue courante reste visible s'il est sélectionné
+  const types = ITEM_TYPES.filter(([k]) => counts[k] || state.type === k);
+  $("#type-filter").innerHTML = types.length < 2 && state.type === "all" ? "" : [
+    `<button type="button" class="chip" data-type="all" aria-pressed="${state.type === "all"}">Tous <span class="count">${base.length}</span></button>`,
+    ...types.map(([k, many]) => `<button type="button" class="chip chip-type type-${k}" data-type="${k}" aria-pressed="${state.type === k}">${TYPE_ICONS[k]}${escapeHtml(many)} <span class="count">${counts[k] || 0}</span></button>`),
+  ].join("");
+}
+
 function renderLinks() {
-  const list = visibleLinks();
+  const list = visibleItems();
   const folder = tree.byId.get(state.folder);
-  $("#list-title").textContent = state.folder === "all" ? "Tous les liens" : state.folder === "none" ? "Sans dossier" : folder?.name || "Liens";
+  $("#list-title").textContent = state.folder === "all" ? "Liens et QR codes" : state.folder === "none" ? "Sans dossier" : folder?.name || "Liens";
 
   // Fil d'Ariane (chaque étape est aussi une cible de dépôt)
   const crumbs = $("#crumbs");
   crumbs.hidden = !folder;
   crumbs.innerHTML = folder
-    ? [`<button type="button" class="crumb" data-folder="all" data-drop="all">Tous les liens</button>`,
+    ? [`<button type="button" class="crumb" data-folder="all" data-drop="all">Tout</button>`,
       ...tree.ancestors(folder.id).map((a) => `<button type="button" class="crumb" data-folder="${escapeHtml(a.id)}" data-drop="${escapeHtml(a.id)}">${escapeHtml(a.name)}</button>`)]
       .join(`<span class="crumb-sep" aria-hidden="true">/</span>`)
     : "";
@@ -706,7 +798,7 @@ function renderLinks() {
   subs.hidden = !folder;
   if (folder) {
     const counts = {};
-    for (const l of state.links) if (l.folderId) for (let x = tree.byId.has(l.folderId) ? l.folderId : null; x; x = tree.parentOf(x)) counts[x] = (counts[x] || 0) + 1;
+    for (const l of allItems()) if (l.folderId) for (let x = tree.byId.has(l.folderId) ? l.folderId : null; x; x = tree.parentOf(x)) counts[x] = (counts[x] || 0) + 1;
     subs.innerHTML = tree.children(folder.id).map((c) => `
       <button type="button" class="subfolder" data-folder="${escapeHtml(c.id)}" data-drop="${escapeHtml(c.id)}">
         <span class="dot" style="background:${escapeHtml(c.color)}"></span><span class="fname">${escapeHtml(c.name)}</span>${counts[c.id] ? `<span class="count">${counts[c.id]}</span>` : ""}
@@ -716,27 +808,30 @@ function renderLinks() {
         : "");
   }
 
+  renderTypeFilter();
   const filters = [];
   if (state.tag) filters.push(`<button type="button" class="chip" data-clear="tag" aria-pressed="true">#${escapeHtml(state.tag)} ${ICONS.x}</button>`);
-  if (state.search) filters.push(`<button type="button" class="chip" data-clear="search" aria-pressed="true">« ${escapeHtml(state.search)} » ${ICONS.x}</button>`);
   $("#active-filters").innerHTML = filters.join("");
 
-  $("#link-list").innerHTML = list.map(linkRow).join("");
+  $("#link-list").innerHTML = list.map((it) => (it.kind === "qr" ? qrRow(it) : linkRow(it))).join("");
   const empty = $("#links-empty");
-  empty.hidden = list.length > 0 || !state.loaded.links;
+  empty.hidden = list.length > 0 || !(state.loaded.links && state.loaded.qrs);
   if (!list.length) {
-    empty.innerHTML = state.links.length
-      ? `<p>Aucun lien ne correspond à ces filtres.</p><button type="button" class="btn" data-clear="all">Effacer les filtres</button>`
-      : `<p><strong>Aucun lien pour l’instant.</strong> Collez une adresse dans le champ ci-dessus pour créer votre premier lien court.</p>`;
+    empty.innerHTML = allItems().length
+      ? `<p>Aucun élément ne correspond à ${state.search ? `« ${escapeHtml(state.search)} »` : "ces filtres"}.</p><button type="button" class="btn" data-clear="all">Effacer les filtres</button>`
+      : `<p><strong>Rien pour l’instant.</strong> Créez un lien court ou un QR code (Wi-Fi, contact, événement, e-mail, SMS, position) avec le bouton « Nouveau ».</p>`;
   }
   $(".select-row").hidden = !list.length;
-  const visibleSelected = list.filter((l) => state.selected.has(l.code)).length;
+  const visibleSelected = list.filter((l) => state.selected.has(l.key)).length;
   const all = $("#select-all");
   all.checked = list.length > 0 && visibleSelected === list.length;
   all.indeterminate = visibleSelected > 0 && visibleSelected < list.length;
   $("#select-label").textContent = state.selected.size ? `${state.selected.size} sélectionné(s)` : "Tout sélectionner";
   $("#bulk-bar").hidden = state.selected.size === 0;
-  $("#bulk-count").textContent = `${state.selected.size} lien(s)`;
+  $("#bulk-count").textContent = `${state.selected.size} élément(s)`;
+  // Activer, expirer, limiter… n'ont de sens que pour les liens courts
+  const hasLinks = selectedItems().some((x) => x.kind === "link");
+  $$("#bulk-bar [data-links-only]").forEach((b) => { b.hidden = !hasLinks; });
 }
 
 document.addEventListener("click", (e) => {
@@ -744,30 +839,43 @@ document.addEventListener("click", (e) => {
   if (!c) return;
   const what = c.dataset.clear;
   if (what === "tag" || what === "all") state.tag = null;
-  if (what === "search" || what === "all") { state.search = ""; $("#search").value = ""; }
-  if (what === "all") { state.status = "all"; $("#filter-status").value = "all"; state.folder = "all"; }
+  if (what === "all") {
+    state.search = ""; $("#search").value = "";
+    state.type = "all";
+    state.status = "all"; $("#filter-status").value = "all";
+    state.folder = "all";
+  }
   renderAll();
 });
 
 $("#search").addEventListener("input", debounce((e) => {
   state.search = e.target.value;
-  if (state.view !== "links") setView("links");
   renderLinks();
-}, 150));
+}, 120));
+$("#search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.value) { e.preventDefault(); e.target.value = ""; state.search = ""; renderLinks(); }
+});
+$("#type-filter").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-type]");
+  if (!b) return;
+  state.type = b.dataset.type === state.type ? "all" : b.dataset.type;
+  state.selected.clear();
+  renderLinks();
+});
 $("#filter-status").addEventListener("change", (e) => { state.status = e.target.value; renderLinks(); });
 $("#sort").addEventListener("change", (e) => { state.sort = e.target.value; renderLinks(); });
 
 $("#select-all").addEventListener("change", (e) => {
-  const list = visibleLinks();
-  list.forEach((l) => (e.target.checked ? state.selected.add(l.code) : state.selected.delete(l.code)));
+  const list = visibleItems();
+  list.forEach((l) => (e.target.checked ? state.selected.add(l.key) : state.selected.delete(l.key)));
   renderLinks();
 });
 
 $("#link-list").addEventListener("change", (e) => {
   if (!e.target.matches("[data-sel]")) return;
-  const code = e.target.closest("[data-code]").dataset.code;
-  if (e.target.checked) state.selected.add(code);
-  else state.selected.delete(code);
+  const key = e.target.closest("[data-key]").dataset.key;
+  if (e.target.checked) state.selected.add(key);
+  else state.selected.delete(key);
   renderLinks();
 });
 
@@ -780,25 +888,39 @@ $("#link-list").addEventListener("click", async (e) => {
   }
   const btn = e.target.closest("[data-act]");
   if (!btn) return;
-  const l = state.links.find((x) => x.code === btn.closest("[data-code]").dataset.code);
-  if (!l) return;
-  switch (btn.dataset.act) {
+  const it = itemByKey(btn.closest("[data-key]").dataset.key);
+  if (!it) return;
+  const act = btn.dataset.act;
+  if (act === "dup") { await duplicate([it]); return; }
+  if (act === "delete") { await removeItems([it]); return; }
+  if (it.kind === "qr") {
+    if (act === "qr" || act === "edit") openQrEditor(it, { focus: act === "qr" ? "design" : "content" });
+    return;
+  }
+  switch (act) {
     case "copy":
-      if (await copyText(shortUrl(l.code))) toast("Lien court copié.");
+      if (await copyText(shortUrl(it.code))) toast("Lien court copié.");
       break;
-    case "qr": openLinkEditor(l, "qr"); break;
-    case "stats": openLinkEditor(l, "stats"); break;
-    case "edit": openLinkEditor(l, "link"); break;
-    case "dup": await duplicate([l]); break;
-    case "delete": await removeLinks([l]); break;
+    case "qr": openLinkEditor(it, "qr"); break;
+    case "stats": openLinkEditor(it, "stats"); break;
+    case "edit": openLinkEditor(it, "link"); break;
   }
 });
+
+/** Dossier et tags, pour un mélange de liens courts et de QR codes. */
+async function bulkMeta(items, patch) {
+  const links = items.filter((x) => x.kind === "link");
+  const qrs = items.filter((x) => x.kind === "qr");
+  if (links.length) await bulkUpdate(links, patch);
+  if (qrs.length) await bulkUpdateQrCodes(qrs, patch);
+}
 
 async function duplicate(list) {
   try {
     let protectedCount = 0;
-    for (const l of list) {
-      const r = await duplicateLink(state.user.uid, l);
+    for (const it of list) {
+      if (it.kind === "qr") { await duplicateQrCode(state.user.uid, it); continue; }
+      const r = await duplicateLink(state.user.uid, it);
       if (r.wasProtected) protectedCount++;
     }
     toast(protectedCount
@@ -809,35 +931,44 @@ async function duplicate(list) {
   }
 }
 
-async function removeLinks(list) {
-  const total = list.reduce((s, l) => s + l.clickCount + l.scanCount, 0);
+async function removeItems(list) {
+  const links = list.filter((x) => x.kind === "link");
+  const qrs = list.filter((x) => x.kind === "qr");
+  const total = links.reduce((s, l) => s + l.clickCount + l.scanCount, 0);
+  const parts = [];
+  if (links.length) parts.push(`Le${links.length > 1 ? "s liens courts cesseront" : " lien court cessera"} de fonctionner, y compris dans les QR codes imprimés. ${total} clic(s) et scan(s) d’historique seront effacés. Pour suspendre un lien sans perdre ses statistiques, désactivez-le plutôt.`);
+  if (qrs.length) parts.push(`Les QR codes statiques déjà imprimés continueront de fonctionner : seule leur fiche est supprimée d’URLHub.`);
+  const one = list.length === 1;
   const ok = await ask({
-    title: list.length === 1 ? `Supprimer ${list[0].code} ?` : `Supprimer ${list.length} liens ?`,
-    text: `Le lien court cessera de fonctionner, y compris dans les QR codes imprimés. ${total} clic(s) et scan(s) d’historique seront effacés. Pour suspendre un lien sans perdre ses statistiques, désactivez-le plutôt.`,
+    title: one ? `Supprimer « ${itemName(list[0])} » ?` : `Supprimer ${list.length} éléments ?`,
+    text: parts.join(" "),
     ok: "Supprimer définitivement", danger: true,
   });
-  if (!ok) return;
+  if (!ok) return false;
   try {
-    await deleteLinks(list);
-    list.forEach((l) => state.selected.delete(l.code));
-    toast(list.length === 1 ? "Lien supprimé." : `${list.length} liens supprimés.`);
+    if (links.length) await deleteLinks(links);
+    if (qrs.length) await deleteQrCodes(qrs);
+    list.forEach((l) => state.selected.delete(l.key));
+    toast(one ? "Élément supprimé." : `${list.length} éléments supprimés.`);
+    return true;
   } catch (err) {
     toast(err.message, "error");
+    return false;
   }
 }
 
 // ---------------------------------------------------------------- actions en lot
-function selectedLinks() {
-  return state.links.filter((l) => state.selected.has(l.code));
+function selectedItems() {
+  return allItems().filter((l) => state.selected.has(l.key));
 }
 
 $("#bulk-folder").addEventListener("change", async (e) => {
   const v = e.target.value;
   if (!v) return;
-  const list = selectedLinks();
+  const list = selectedItems();
   try {
-    await bulkUpdate(list, { folderId: v === "__none" ? null : v });
-    toast(`${list.length} lien(s) déplacé(s).`);
+    await bulkMeta(list, { folderId: v === "__none" ? null : v });
+    toast(`${list.length} élément(s) déplacé(s).`);
   } catch (err) {
     toast(err.message, "error");
   }
@@ -847,27 +978,29 @@ $("#bulk-folder").addEventListener("change", async (e) => {
 $("#bulk-bar").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-bulk]");
   if (!b) return;
-  const list = selectedLinks();
-  if (!list.length) return;
+  const items = selectedItems();
+  const list = items.filter((x) => x.kind === "link"); // liens courts uniquement
+  if (!items.length) return;
   try {
     switch (b.dataset.bulk) {
       case "tag-add": {
         const t = await ask({ title: "Ajouter un tag", input: { placeholder: "ex. flyer", maxlength: 40 }, ok: "Ajouter" });
-        if (t && t.trim()) { await bulkUpdate(list, { addTag: t }); toast("Tag ajouté."); }
+        if (t && t.trim()) { await bulkMeta(items, { addTag: t }); toast("Tag ajouté."); }
         break;
       }
       case "tag-remove": {
-        const tags = [...new Set(list.flatMap((l) => l.tags))].sort();
-        if (!tags.length) { toast("Aucun tag sur ces liens."); break; }
+        const tags = [...new Set(items.flatMap((l) => l.tags))].sort();
+        if (!tags.length) { toast("Aucun tag sur ces éléments."); break; }
         const t = await ask({ title: "Retirer un tag", input: { type: "select", options: tags.map((x) => [x, "#" + x]) }, ok: "Retirer" });
-        if (t) { await bulkUpdate(list, { removeTag: t }); toast("Tag retiré."); }
+        if (t) { await bulkMeta(items, { removeTag: t }); toast("Tag retiré."); }
         break;
       }
       case "enable": await bulkUpdate(list, { active: true }); toast(`${list.length} lien(s) activé(s).`); break;
       case "disable": await bulkUpdate(list, { active: false }); toast(`${list.length} lien(s) désactivé(s).`); break;
       case "expire": {
         const v = await ask({
-          title: "Date d’expiration", input: { type: "datetime-local", hint: "Laissez vide pour retirer l’expiration." }, ok: "Appliquer",
+          title: "Date d’expiration", text: list.length < items.length ? "S’applique aux liens courts de la sélection." : "",
+          input: { type: "datetime-local", hint: "Laissez vide pour retirer l’expiration." }, ok: "Appliquer",
         });
         if (v === null) break;
         await bulkUpdate(list, { expiresAt: v ? new Date(v) : null });
@@ -876,7 +1009,8 @@ $("#bulk-bar").addEventListener("click", async (e) => {
       }
       case "limit": {
         const v = await ask({
-          title: "Nombre maximum d’utilisations", input: { type: "number", min: 1, hint: "Laissez vide pour retirer la limite." }, ok: "Appliquer",
+          title: "Nombre maximum d’utilisations", text: list.length < items.length ? "S’applique aux liens courts de la sélection." : "",
+          input: { type: "number", min: 1, hint: "Laissez vide pour retirer la limite." }, ok: "Appliquer",
         });
         if (v === null) break;
         const n = v ? Math.floor(Number(v)) : null;
@@ -885,18 +1019,18 @@ $("#bulk-bar").addEventListener("click", async (e) => {
         toast(n ? "Limite appliquée." : "Limite retirée.");
         break;
       }
-      case "duplicate": await duplicate(list); break;
+      case "duplicate": await duplicate(items); break;
       case "reset": {
         const ok = await ask({
           title: "Remettre les compteurs à zéro ?",
-          text: "Les compteurs de clics et de scans repartent de 0. L’historique détaillé est conservé.",
+          text: "Les compteurs de clics et de scans des liens courts repartent de 0. L’historique détaillé est conservé.",
           ok: "Remettre à zéro", danger: true,
         });
         if (ok) { await bulkUpdate(list, { resetCounters: true }); toast("Compteurs remis à zéro."); }
         break;
       }
-      case "csv": exportCsv(list); break;
-      case "delete": await removeLinks(list); break;
+      case "csv": exportCsv(items); break;
+      case "delete": await removeItems(items); break;
     }
   } catch (err) {
     toast(err.message, "error");
@@ -905,117 +1039,58 @@ $("#bulk-bar").addEventListener("click", async (e) => {
 
 function exportCsv(list) {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const head = ["Code", "Lien court", "Nom", "Destination", "Dossier", "Tags", "Clics", "Scans", "État", "Expiration", "Limite", "Créé le"];
-  const rows = list.map((l) => [
-    l.code, shortUrl(l.code), l.title, destinationLabel(l).text, folderOf(l) ? tree.path(folderOf(l).id, " / ") : "", l.tags.join(", "),
-    l.clickCount, l.scanCount, linkStatus(l).label, l.expiresAt ? formatDateTime(l.expiresAt) : "", l.maxClicks || "",
-    formatDateTime(l.createdAt),
-  ]);
-  const csv = "\ufeff" + [head, ...rows].map((r) => r.map(cell).join(";")).join("\r\n");
-  downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `urlhub-liens-${new Date().toISOString().slice(0, 10)}.csv`);
-}
-
-// ---------------------------------------------------------------- raccourci rapide
-// Une adresse : lien court. Plusieurs adresses (une par ligne) : mini-page de liens + lien court.
-const quickInput = $("#quick-url");
-
-function quickUrls() {
-  return quickInput.value.split(/[\n\r]+|\s{2,}|\s(?=https?:\/\/)/).map((x) => x.trim()).filter(Boolean);
-}
-
-function syncQuick() {
-  const n = quickUrls().length;
-  $("#quick-submit").textContent = n > 1 ? `Créer une mini-page (${n} liens)` : "Raccourcir";
-  quickInput.style.height = "auto";
-  quickInput.style.height = Math.min(220, quickInput.scrollHeight + 2) + "px";
-}
-quickInput.addEventListener("input", syncQuick);
-quickInput.addEventListener("keydown", (e) => {
-  // Entrée valide ; Maj+Entrée ajoute une ligne
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    $("#quick-form").requestSubmit();
-  }
-});
-
-function shortTag(code) {
-  return `<button type="button" class="code-tag big" data-qcopy="${escapeHtml(code)}"><span class="ct-host">${escapeHtml(displayHost())}/</span><span class="ct-code">${escapeHtml(code)}</span>${ICONS.copy}</button>`;
-}
-
-$("#quick-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const raw = quickUrls();
-  if (!raw.length) { quickInput.focus(); return; }
-  const urls = raw.map(normalizeUrl);
-  const bad = raw.filter((_, i) => !urls[i]);
-  if (bad.length) {
-    toast(`Adresse invalide : ${bad[0].slice(0, 60)}. Saisissez des adresses complètes, par exemple https://exemple.fr/page.`, "error");
-    quickInput.focus();
-    return;
-  }
-  const btn = $("#quick-submit");
-  btn.disabled = true;
-  const folderId = !["all", "none"].includes(state.folder) ? state.folder : null;
-  const tags = state.tag ? [state.tag] : [];
-  try {
-    const box = $("#quick-result");
-    if (urls.length === 1) {
-      const { code } = await createLink(state.user.uid, { mode: "url", destination: urls[0], folderId, tags, active: true });
-      const copied = await copyText(shortUrl(code));
-      box.innerHTML = `
-        ${shortTag(code)}
-        <span class="muted">${copied ? "Copié dans le presse-papiers." : ""}</span>
-        <span class="spacer"></span>
-        <button type="button" class="btn btn-sm" data-qopen="qr" data-code="${code}">QR code</button>
-        <button type="button" class="btn btn-sm" data-qopen="link" data-code="${code}">Personnaliser</button>
-        <button type="button" class="icon-btn sm" data-qclose aria-label="Fermer">${ICONS.x}</button>`;
-    } else {
-      // Mini-page express : page + adresse /@… + lien court, en une action
-      const bio = quickBioFromUrls(urls, "Mes liens");
-      bio.slug = await suggestSlug(`liens-${randomId(5).toLowerCase()}`, bio.id);
-      await saveBio(state.user.uid, bio);
-      const { code } = await createLink(state.user.uid, { mode: "bio", bioId: bio.id, title: `Mini-page (${urls.length} liens)`, folderId, tags, active: true });
-      const copied = await copyText(shortUrl(code));
-      box.innerHTML = `
-        <div class="qr-lines">
-          ${shortTag(code)}
-          <a class="bio-url" href="${escapeHtml(bioUrl(bio))}" target="_blank" rel="noopener">${escapeHtml(bioUrl(bio).replace(/^https?:\/\//, ""))}</a>
-        </div>
-        <span class="muted">Mini-page de ${urls.length} liens créée${copied ? ", lien court copié" : ""}.</span>
-        <span class="spacer"></span>
-        <button type="button" class="btn btn-sm" data-qbio="${escapeHtml(bio.id)}">Personnaliser la page</button>
-        <button type="button" class="btn btn-sm" data-qembed="${escapeHtml(bio.id)}">Intégrer</button>
-        <button type="button" class="btn btn-sm" data-qopen="qr" data-code="${code}">QR code</button>
-        <button type="button" class="icon-btn sm" data-qclose aria-label="Fermer">${ICONS.x}</button>`;
+  const head = ["Type", "Code", "Lien court", "Nom", "Destination ou contenu", "Dossier", "Tags", "Clics", "Scans", "État", "Expiration", "Limite", "Créé le"];
+  const rows = list.map((l) => {
+    const common = [folderOf(l) ? tree.path(folderOf(l).id, " / ") : "", l.tags.join(", ")];
+    if (l.kind === "qr") {
+      // Le résumé n'inclut jamais la clé Wi-Fi
+      return [TYPE_LABEL[l.type], "", "", itemName(l), qrSummary(l), ...common, "", "", "QR statique", "", "", formatDateTime(l.createdAt)];
     }
-    box.hidden = false;
-    quickInput.value = "";
-    syncQuick();
-  } catch (err) {
-    toast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-  }
-});
+    return [
+      TYPE_LABEL[l.type], l.code, shortUrl(l.code), l.title, destinationLabel(l).text, ...common,
+      l.clickCount, l.scanCount, linkStatus(l).label, l.expiresAt ? formatDateTime(l.expiresAt) : "", l.maxClicks || "",
+      formatDateTime(l.createdAt),
+    ];
+  });
+  const csv = "﻿" + [head, ...rows].map((r) => r.map(cell).join(";")).join("\r\n");
+  downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `urlhub-${new Date().toISOString().slice(0, 10)}.csv`);
+}
 
-$("#quick-result").addEventListener("click", async (e) => {
-  if (e.target.closest("[data-qclose]")) { $("#quick-result").hidden = true; return; }
-  const c = e.target.closest("[data-qcopy]");
-  if (c) { if (await copyText(shortUrl(c.dataset.qcopy))) toast("Lien court copié."); return; }
-  const qb = e.target.closest("[data-qbio], [data-qembed]");
-  if (qb) {
-    const bio = state.bios.find((x) => x.id === (qb.dataset.qbio || qb.dataset.qembed));
-    if (!bio) { toast("Page en cours de synchronisation, réessayez dans un instant."); return; }
-    if (qb.dataset.qbio) openBioEditor(bio);
-    else openEmbed(bio);
-    return;
-  }
-  const o = e.target.closest("[data-qopen]");
-  if (o) {
-    const l = state.links.find((x) => x.code === o.dataset.code);
-    if (l) openLinkEditor(l, o.dataset.qopen);
-  }
+// ---------------------------------------------------------------- bouton « Nouveau »
+const NEW_CHOICES = [
+  ["url", "Lien court", "Destination modifiable, statistiques"],
+  ["wifi", "QR Wi-Fi", "Rejoindre un réseau d’un scan"],
+  ["vcard", "Contact (vCard)", "Carte de visite à enregistrer"],
+  ["event", "Événement (ICS)", "Ajout à l’agenda"],
+  ["email", "E-mail", "Message pré-rempli"],
+  ["sms", "SMS", "Numéro et texte pré-remplis"],
+  ["geo", "Position GPS", "Ouvrir un point sur une carte"],
+];
+$("#new-menu").innerHTML = NEW_CHOICES.map(([k, label, sub]) => `
+  <button type="button" role="menuitem" data-new="${k}" class="new-item type-${k}">${TYPE_ICONS[k]}<span><b>${escapeHtml(label)}</b><small>${escapeHtml(sub)}</small></span></button>`).join("");
+
+function toggleNewMenu(open) {
+  const m = $("#new-menu");
+  m.hidden = !open;
+  $("#btn-new").setAttribute("aria-expanded", String(open));
+  if (open) m.querySelector("button")?.focus();
+}
+$("#btn-new").addEventListener("click", (e) => { e.stopPropagation(); toggleNewMenu($("#new-menu").hidden); });
+$("#new-menu").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-new]");
+  if (!b) return;
+  toggleNewMenu(false);
+  if (b.dataset.new === "url") openLinkEditor(null);
+  else openQrEditor(null, { type: b.dataset.new });
 });
+$("#new-menu").addEventListener("keydown", (e) => {
+  const items = $$("#new-menu [data-new]");
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  if (e.key === "Escape") { e.preventDefault(); toggleNewMenu(false); $("#btn-new").focus(); }
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".new-wrap")) toggleNewMenu(false); });
 
 // ---------------------------------------------------------------- éditeur de lien
 const ld = {
@@ -1112,7 +1187,7 @@ function updateShortHeader() {
   } else {
     tag.hidden = true;
   }
-  $("#ld-heading").textContent = ld.editing ? "Modifier le lien" : "Nouveau lien";
+  $("#ld-heading").textContent = ld.editing ? "Modifier le lien" : "Nouveau lien court";
   $("#ld-save").textContent = ld.editing ? "Enregistrer" : "Créer le lien";
   $("#ld-test").disabled = !ld.editing;
   const code = $("#ld-code");
@@ -1161,7 +1236,6 @@ function openLinkEditor(l = null, tab = "link") {
   if (tab === "link") ($("#ld-dest").value ? $("#ld-name") : $("#ld-dest")).focus();
 }
 
-$("#btn-new").addEventListener("click", () => openLinkEditor(null));
 
 // Créer un dossier ou un sous-dossier sans quitter l'éditeur de lien.
 // Le dossier choisi dans la liste est proposé comme parent ; le nouveau dossier est sélectionné.
@@ -1704,87 +1778,372 @@ em.dialog.addEventListener("click", async (e) => {
   }
 });
 
-// ---------------------------------------------------------------- QR codes Wi-Fi
-// Tout reste dans cette page : aucune écriture Firestore, aucun stockage local (clé Wi-Fi = donnée sensible).
+// ---------------------------------------------------------------- éditeur de QR code multi-usages
+// Wi-Fi, contact (vCard), événement (ICS), e-mail, SMS, position GPS.
+// Le contenu est encodé directement dans le code (QR « statique »). La fiche est enregistrée dans
+// qrcodes/{id} (privé). La clé Wi-Fi n'est jamais enregistrée : elle vit seulement dans le champ.
+const qd = {
+  dialog: $("#qr-dialog"),
+  type: "wifi",
+  editing: null,        // élément enregistré, ou null
+  drafts: {},           // données saisies par type (changer de type ne perd rien)
+  dirty: false,
+  showAll: false,       // affiche toutes les erreurs (après une tentative d'enregistrement)
+  valid: false,
+  designers: {},        // un décorateur par type (modèles et réglages propres à chaque usage)
+};
 
-$("#wf-security").innerHTML = WIFI_SECURITY
-  .map(([v, label]) => `<option value="${v}">${escapeHtml(label)}</option>`).join("");
+const qdData = () => qd.drafts[qd.type];
+const fieldType = (f, d) => (typeof f.type === "function" ? f.type(d) : f.type || "text");
 
-function readWifiForm() {
-  return {
-    ssid: $("#wf-ssid").value,
-    security: $("#wf-security").value,
-    password: $("#wf-pwd").value,
-    hidden: $("#wf-hidden").checked,
-  };
+$("#qd-type").innerHTML = QR_TYPE_KEYS.map((k) => `
+  <button type="button" role="radio" class="chip chip-type type-${k}" data-qtype="${k}" aria-checked="false">${TYPE_ICONS[k]}${escapeHtml(TYPE_LABEL[k])}</button>`).join("");
+
+function fieldHtml(f, d) {
+  const id = `qd-f-${f.key}`;
+  const type = fieldType(f, d);
+  const cls = `field${f.full ? " full" : ""}`;
+  const hint = `<span class="hint" data-hint="${f.key}">${escapeHtml(f.hint || "")}</span>`;
+  const hidden = f.show && !f.show(d) ? " hidden" : "";
+  const attrs = (extra = "") => `id="${id}" data-k="${f.key}"${f.maxlength ? ` maxlength="${f.maxlength}"` : ""}${f.placeholder ? ` placeholder="${escapeHtml(f.placeholder)}"` : ""}${f.inputmode ? ` inputmode="${f.inputmode}"` : ""} autocomplete="${f.autocomplete || "off"}" ${extra}`;
+  const v = d[f.key];
+  switch (type) {
+    case "checkbox":
+      return `<label class="check full" data-field="${f.key}"${hidden}><input type="checkbox" ${attrs()} ${v ? "checked" : ""}> ${escapeHtml(f.label)}</label>`;
+    case "button":
+      return `<div class="full qd-action" data-field="${f.key}"${hidden}><button type="button" class="btn btn-ghost" data-action="${f.key}">${TYPE_ICONS.geo}${escapeHtml(f.label)}</button><span class="hint" data-hint="${f.key}"></span></div>`;
+    case "select":
+      return `<label class="${cls}" data-field="${f.key}"${hidden}>${escapeHtml(f.label)}<select ${attrs()}>${f.options.map(([k, l]) => `<option value="${escapeHtml(k)}"${k === v ? " selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>${hint}</label>`;
+    case "textarea":
+      return `<label class="${cls}" data-field="${f.key}"${hidden}>${escapeHtml(f.label)}<textarea rows="3" ${attrs()}>${escapeHtml(v || "")}</textarea>${hint}</label>`;
+    case "secret":
+      return `<div class="${cls}" data-field="${f.key}"${hidden}>
+        <label for="${id}">${escapeHtml(f.label)}</label>
+        <div class="pwd-input">
+          <input type="password" ${attrs('spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore')} value="${escapeHtml(v || "")}">
+          <button type="button" class="btn btn-ghost" data-reveal="${id}" aria-pressed="false" aria-controls="${id}">Afficher</button>
+        </div>${hint}</div>`;
+    default:
+      return `<label class="${cls}" data-field="${f.key}"${hidden}>${escapeHtml(f.label)}<input type="${type}" ${attrs('spellcheck="false"')} value="${escapeHtml(v ?? "")}">${hint}</label>`;
+  }
 }
 
-function syncWifi() {
-  const w = readWifiForm();
-  wifiView.data = w;
-  const { errors, warnings } = validateWifi(w);
-  const touched = { ssid: w.ssid !== "", password: w.password !== "" };
-  wifiView.valid = !errors.ssid && !errors.password;
-
-  $("#wf-pwd-field").hidden = w.security === "nopass";
-  const ssidHint = $("#wf-ssid-hint");
-  ssidHint.textContent = touched.ssid && errors.ssid ? errors.ssid : "Respectez exactement les majuscules et les espaces.";
-  ssidHint.dataset.state = touched.ssid && errors.ssid ? "bad" : "";
-  const pwdHint = $("#wf-pwd-hint");
-  pwdHint.textContent = touched.password && errors.password ? errors.password : "";
-  pwdHint.dataset.state = touched.password && errors.password ? "bad" : "";
-
-  $("#wf-warnings").innerHTML = (wifiView.valid ? warnings : [])
-    .map((t) => `<li>${escapeHtml(t)}</li>`).join("");
-  $("#wf-print").disabled = !wifiView.valid;
-  $("#wf-print-pwd").closest("label").hidden = w.security === "nopass";
-  wifiView.designer?.refresh();
+function renderQrFields() {
+  const t = QR_TYPES[qd.type];
+  const d = qdData();
+  $("#qd-content").innerHTML = t.fields.map((f) => fieldHtml(f, d)).join("");
 }
 
-wifiView.designer = createQrDesigner($("#wifi-designer"), {
-  tracking: false,
-  getText: () => (wifiView.valid ? wifiPayload(wifiView.data) : null),
-  displayText: () => maskedWifiPayload(wifiView.data),
-  filename: () => wifiFilename(wifiView.data),
-  emptyText: "Indiquez le nom du réseau et sa clé pour afficher le QR code.",
-  successText: "Lecture réussie : le code contient bien les informations du réseau.",
-  presets: {
-    "Wi-Fi": { dotStyle: "rounded", eyeFrame: "rounded", eyeBall: "rounded", frame: "label-bottom", frameColor: "#2b2fd1", frameText: "Wi-Fi : scannez-moi" },
-  },
-  defaults: { ecc: "Q" },
-});
-
-const syncWifiSoon = debounce(syncWifi, 80);
-$("#wifi-form").addEventListener("input", syncWifiSoon);
-$("#wifi-form").addEventListener("change", syncWifi);
-$("#wifi-form").addEventListener("submit", (e) => e.preventDefault());
-
-$("#wf-pwd-toggle").addEventListener("click", (e) => {
-  const input = $("#wf-pwd");
-  const show = input.type === "password";
-  input.type = show ? "text" : "password";
-  e.currentTarget.setAttribute("aria-pressed", String(show));
-  e.currentTarget.textContent = show ? "Masquer" : "Afficher";
-});
-
-$("#wf-print").addEventListener("click", () => {
-  const render = wifiView.designer.getRender();
-  if (!wifiView.valid || !render) { toast("Complétez le nom du réseau et la clé.", "error"); return; }
-  printWifiCard(render.svg, wifiView.data, { showPassword: $("#wf-print-pwd").checked });
-});
-
-function clearWifi() {
-  $("#wifi-form").reset();
-  $("#wf-pwd").type = "password";
-  $("#wf-pwd-toggle").setAttribute("aria-pressed", "false");
-  $("#wf-pwd-toggle").textContent = "Afficher";
-  syncWifi();
+function readQrFields() {
+  const d = qdData();
+  $$("#qd-content [data-k]").forEach((el) => { d[el.dataset.k] = el.type === "checkbox" ? el.checked : el.value; });
+  return d;
 }
-$("#wf-clear").addEventListener("click", () => { clearWifi(); $("#wf-ssid").focus(); });
 
-// La clé ne doit pas survivre à la page (retour arrière depuis le cache du navigateur compris).
-window.addEventListener("pagehide", () => { $("#wf-pwd").value = ""; $("#wf-ssid").value = ""; });
-syncWifi();
+function qrDesigner(type) {
+  if (qd.designers[type]) return qd.designers[type];
+  const host = document.createElement("div");
+  host.dataset.qtype = type;
+  $("#qd-designers").appendChild(host);
+  const t = QR_TYPES[type];
+  qd.designers[type] = createQrDesigner(host, {
+    tracking: false,
+    getText: () => (qd.type === type && qd.valid ? t.payload(qdData()) : null),
+    displayText: () => t.display(qdData()),
+    filename: () => t.filename(qdData()),
+    emptyText: type === "wifi" && qd.editing && qdData().security !== "nopass" && !qdData().password
+      ? "Saisissez la clé du réseau pour afficher le QR code : elle n’est jamais enregistrée."
+      : "Complétez le formulaire pour afficher le QR code.",
+    successText: "Lecture réussie : le code contient bien ces informations.",
+    presets: t.presets || {},
+    defaults: t.defaults || {},
+  });
+  return qd.designers[type];
+}
+
+function showDesigner() {
+  $$("#qd-designers > [data-qtype]").forEach((el) => { el.hidden = el.dataset.qtype !== qd.type; });
+}
+
+/** Lit le formulaire, vérifie, met à jour les messages et l'aperçu. */
+function syncQr() {
+  const t = QR_TYPES[qd.type];
+  const d = readQrFields();
+  const { errors, warnings } = t.validate(d);
+  qd.valid = !Object.keys(errors).length;
+
+  for (const f of t.fields) {
+    const wrap = $(`#qd-content [data-field="${f.key}"]`);
+    if (wrap && f.show) wrap.hidden = !f.show(d);
+    const hint = $(`#qd-content [data-hint="${f.key}"]`);
+    if (!hint || f.type === "button" || f.transient) continue;
+    const touched = qd.showAll || (d[f.key] !== "" && d[f.key] != null && d[f.key] !== false);
+    const bad = touched && errors[f.key];
+    hint.textContent = bad ? errors[f.key] : f.hint || "";
+    hint.dataset.state = bad ? "bad" : "";
+  }
+  // Erreur « globale » portée par un champ (ex. contact sans nom) : affichée après une tentative
+  $("#qd-warnings").innerHTML = (qd.valid ? warnings : [])
+    .map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+
+  const isWifi = qd.type === "wifi";
+  $("#qd-print").hidden = !isWifi;
+  $("#qd-print-btn").disabled = !qd.valid;
+  $("#qd-print-pwd").closest("label").hidden = !isWifi || d.security === "nopass";
+  $("#qd-file").hidden = !t.file;
+  if (t.file) { $("#qd-file").textContent = t.file.label; $("#qd-file").disabled = !qd.valid; }
+  qrDesigner(qd.type).refresh();
+  renderQrMini();
+}
+
+/** Aperçu miniature (onglet Contenu), avec l'apparence choisie dans l'onglet QR code. */
+function renderQrMini() {
+  const box = $("#qd-mini");
+  if (!qd.valid) { box.textContent = "Aperçu du QR code"; return; }
+  try {
+    const cfg = { ...qrDesigner(qd.type).getConfig(), frame: "none", margin: 1 };
+    box.innerHTML = renderQrSvg(QR_TYPES[qd.type].payload(qdData()), cfg).svg;
+  } catch (err) {
+    box.textContent = err.message;
+  }
+}
+
+function setQrTab(tab) {
+  $$("#qr-dialog [data-qtab]").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.qtab === tab)));
+  $$("#qr-dialog [data-qpanel]").forEach((p) => { p.hidden = p.dataset.qpanel !== tab; });
+  if (tab === "design") qrDesigner(qd.type).refresh();
+  else renderQrMini();
+  $(".qd-body").scrollTop = 0;
+}
+$$("#qr-dialog [data-qtab]").forEach((t) => t.addEventListener("click", () => setQrTab(t.dataset.qtab)));
+$("#qd-mini").addEventListener("click", () => setQrTab("design"));
+const syncQrSoon = debounce(syncQr, 80);
+
+function setQrType(type, { focus = true } = {}) {
+  qd.type = type;
+  if (!qd.drafts[type]) qd.drafts[type] = { ...QR_TYPES[type].empty };
+  const t = QR_TYPES[type];
+  $$("#qd-type [data-qtype]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.qtype === type)));
+  $("#qd-intro").textContent = t.intro || "";
+  const priv = $("#qd-privacy");
+  priv.hidden = !t.privacy;
+  priv.querySelector("span").innerHTML = t.privacy || "";
+  renderQrFields();
+  qrDesigner(type);
+  showDesigner();
+  syncQr();
+  updateQrHeader();
+  if (focus) $("#qd-content [data-k]")?.focus();
+}
+
+function updateQrHeader() {
+  const label = TYPE_LABEL[qd.type];
+  $("#qd-heading").textContent = qd.editing ? `QR code ${label}` : "Nouveau QR code";
+  $("#qd-sub").textContent = qd.editing ? (qd.editing.title || QR_TYPES[qd.type].defaultTitle(qdData()) || "") : "Contenu encodé directement dans le code, sans lien court.";
+  $("#qd-type").hidden = !!qd.editing;
+  $("#qd-delete").hidden = !qd.editing;
+  $("#qd-save").textContent = qd.editing ? "Enregistrer" : "Créer le QR code";
+}
+
+/** Ouvre l'éditeur. item = QR code existant ou null ; type = type d'un nouveau QR code. */
+function openQrEditor(item = null, { type = "wifi", focus = "content" } = {}) {
+  qd.editing = item ? { id: item.id, title: item.title } : null;
+  qd.drafts = {};
+  qd.showAll = false;
+  const t = item ? item.type : type;
+  if (item) qd.drafts[t] = { ...QR_TYPES[t].empty, ...item.data, password: "" };
+  $("#qd-name").value = item?.title || "";
+  $("#qd-folder").value = (item ? item.folderId : (tree.byId.has(state.folder) ? state.folder : "")) || "";
+  $("#qd-tags").value = item ? item.tags.join(", ") : (state.tag || "");
+  $("#qd-notes").value = item?.notes || "";
+  $("#qd-print-pwd").checked = false;
+  // Le message « clé à ressaisir » dépend de l'élément ouvert : on recrée le décorateur Wi-Fi
+  if (qd.designers.wifi) { $('#qd-designers > [data-qtype="wifi"]')?.remove(); delete qd.designers.wifi; }
+  setQrType(t, { focus: false });
+  qrDesigner(t).setConfig(item?.qr || { ...(QR_TYPES[t].defaults || {}) });
+  qd.dirty = false;
+  if (!qd.dialog.open) qd.dialog.showModal();
+  // Wi-Fi rouvert : la clé n'est pas enregistrée, on commence par la demander
+  const needKey = item && t === "wifi" && !qd.valid;
+  setQrTab(focus === "design" && !needKey ? "design" : "content");
+  if (needKey || focus !== "design") {
+    (needKey ? $("#qd-content [data-k=password]") : $("#qd-content [data-k]"))?.focus();
+  }
+}
+
+/** La clé Wi-Fi ne doit survivre ni à la fermeture de l'éditeur, ni à la page. */
+function forgetQrSecrets() {
+  for (const d of Object.values(qd.drafts)) if ("password" in d) d.password = "";
+  $$("#qd-content input[type=password], #qd-content [data-k=password]").forEach((i) => { i.value = ""; });
+}
+
+$("#qd-type").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-qtype]");
+  if (!b || qd.editing || b.dataset.qtype === qd.type) return;
+  const first = !qd.drafts[b.dataset.qtype];
+  setQrType(b.dataset.qtype);
+  // Premier passage sur ce type pendant cette saisie : réglages de départ du type
+  if (first) qrDesigner(qd.type).setConfig({ ...(QR_TYPES[qd.type].defaults || {}) });
+});
+
+$("#qd-content").addEventListener("input", (e) => {
+  qd.dirty = true;
+  if (e.target.dataset.k === "paste") {
+    // Position : coordonnées extraites d'un texte ou d'un lien de carte
+    const c = parseCoords(e.target.value);
+    const hint = $('#qd-content [data-hint="paste"]');
+    if (c) {
+      $("#qd-content [data-k=lat]").value = c.lat;
+      $("#qd-content [data-k=lng]").value = c.lng;
+      hint.textContent = `Coordonnées reconnues : ${c.lat}, ${c.lng}`;
+      hint.dataset.state = "ok";
+    } else {
+      hint.textContent = e.target.value.trim() ? "Aucune coordonnée reconnue dans ce texte." : QR_TYPES.geo.fields[0].hint;
+      hint.dataset.state = e.target.value.trim() ? "bad" : "";
+    }
+  }
+  syncQrSoon();
+});
+
+$("#qd-content").addEventListener("change", (e) => {
+  qd.dirty = true;
+  if (e.target.dataset.k === "allDay") {
+    // Passage date ↔ date et heure : on garde le jour saisi
+    const d = readQrFields();
+    for (const k of ["start", "end"]) {
+      const v = String(d[k] || "");
+      if (!v) continue;
+      d[k] = d.allDay ? v.slice(0, 10) : (v.length === 10 ? `${v}T${k === "start" ? "09:00" : "10:00"}` : v);
+    }
+    renderQrFields();
+  }
+  syncQr();
+});
+
+$("#qd-content").addEventListener("click", (e) => {
+  const rv = e.target.closest("[data-reveal]");
+  if (rv) {
+    const input = $("#" + rv.dataset.reveal);
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    rv.setAttribute("aria-pressed", String(show));
+    rv.textContent = show ? "Masquer" : "Afficher";
+    return;
+  }
+  const act = e.target.closest("[data-action=locate]");
+  if (act) {
+    const hint = $('#qd-content [data-hint="locate"]');
+    if (!navigator.geolocation) { hint.textContent = "Localisation indisponible dans ce navigateur."; hint.dataset.state = "bad"; return; }
+    act.disabled = true;
+    hint.textContent = "Localisation en cours…";
+    hint.dataset.state = "";
+    navigator.geolocation.getCurrentPosition((pos) => {
+      act.disabled = false;
+      const r = (n) => String(Math.round(n * 1e6) / 1e6);
+      $("#qd-content [data-k=lat]").value = r(pos.coords.latitude);
+      $("#qd-content [data-k=lng]").value = r(pos.coords.longitude);
+      hint.textContent = `Position trouvée, précision d’environ ${Math.round(pos.coords.accuracy)} m.`;
+      hint.dataset.state = "ok";
+      qd.dirty = true;
+      syncQr();
+    }, (err) => {
+      act.disabled = false;
+      hint.textContent = err.code === 1 ? "Accès à la position refusé." : "Position introuvable, réessayez ou saisissez les coordonnées.";
+      hint.dataset.state = "bad";
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  }
+});
+
+$("#qr-form").addEventListener("input", (e) => { if (!e.target.closest("#qd-content")) qd.dirty = true; });
+$("#qd-designers").addEventListener("click", (e) => {
+  if (e.target.closest("[role=radio], [data-preset], [data-act=logo-remove]")) qd.dirty = true;
+});
+
+$("#qd-new-folder").addEventListener("click", async () => {
+  const f = await promptNewFolder($("#qd-folder").value || null);
+  if (!f) return;
+  $("#qd-folder").value = f.id;
+  qd.dirty = true;
+});
+
+$("#qd-print-btn").addEventListener("click", () => {
+  const render = qrDesigner("wifi").getRender();
+  if (!qd.valid || !render) { toast("Complétez le nom du réseau et la clé.", "error"); return; }
+  printWifiCard(render.svg, qdData(), { showPassword: $("#qd-print-pwd").checked });
+});
+
+$("#qd-file").addEventListener("click", () => {
+  const t = QR_TYPES[qd.type];
+  if (!t.file || !qd.valid) return;
+  const text = t.file.build(qdData(), qd.editing?.id);
+  downloadBlob(new Blob([text], { type: `${t.file.mime};charset=utf-8` }), `${t.filename(qdData())}.${t.file.ext}`);
+});
+
+async function closeQrEditor() {
+  if (qd.dirty) {
+    const ok = await ask({ title: "Fermer sans enregistrer ?", text: "Vos modifications seront perdues.", ok: "Fermer sans enregistrer", danger: true });
+    if (!ok) return;
+  }
+  forgetQrSecrets();
+  qd.dialog.close();
+}
+$$("#qr-dialog [data-close]").forEach((b) => b.addEventListener("click", closeQrEditor));
+qd.dialog.addEventListener("cancel", (e) => { e.preventDefault(); closeQrEditor(); });
+qd.dialog.addEventListener("close", forgetQrSecrets);
+
+$("#qr-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const t = QR_TYPES[qd.type];
+  const d = readQrFields();
+  const { errors } = t.validate(d);
+  const ok = t.savable ? t.savable(errors) : !Object.keys(errors).length;
+  if (!ok) {
+    qd.showAll = true;
+    syncQr();
+    const key = Object.keys(errors)[0];
+    toast(errors[key], "error");
+    $(`#qd-content [data-k="${key}"]`)?.focus();
+    return;
+  }
+  const btn = $("#qd-save");
+  btn.disabled = true;
+  try {
+    const id = await saveQrCode(state.user.uid, {
+      id: qd.editing?.id || null,
+      type: qd.type,
+      title: $("#qd-name").value.trim(),
+      notes: $("#qd-notes").value.trim(),
+      folderId: $("#qd-folder").value || null,
+      tags: $("#qd-tags").value.split(",").map((x) => x.trim().replace(/^#/, "")).filter(Boolean),
+      data: d,
+      qr: qrDesigner(qd.type).getConfig(),
+    });
+    const created = !qd.editing;
+    qd.editing = { id, title: $("#qd-name").value.trim() };
+    qd.dirty = false;
+    updateQrHeader();
+    toast(qd.type === "wifi" && d.password
+      ? (created ? "QR code créé. La clé n’est pas enregistrée : exportez ou imprimez avant de fermer." : "Enregistré. La clé n’est pas enregistrée.")
+      : (created ? "QR code créé." : "QR code enregistré."));
+  } catch (err) {
+    toast(err.message || "Enregistrement impossible.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#qd-delete").addEventListener("click", async () => {
+  const it = qd.editing && state.qrs.find((q) => q.id === qd.editing.id);
+  if (!it) return;
+  if (await removeItems([it])) {
+    qd.dirty = false;
+    forgetQrSecrets();
+    qd.dialog.close();
+  }
+});
+
+// Retour arrière depuis le cache du navigateur : aucune clé ne doit réapparaître.
+window.addEventListener("pagehide", forgetQrSecrets);
 
 // ---------------------------------------------------------------- statistiques globales
 async function loadGlobalStats() {
@@ -1834,12 +2193,12 @@ $("#stats-body").addEventListener("click", (e) => {
   if (l) openLinkEditor(l, "stats");
 });
 
-// Raccourci clavier : « / » pour rechercher, « n » pour un nouveau lien
+// Raccourcis clavier : « / » pour rechercher, « n » pour créer (lien court ou QR code)
 document.addEventListener("keydown", (e) => {
   if (!state.user || document.querySelector("dialog[open]")) return;
   if (e.target.closest("input, textarea, select")) return;
-  if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
-  if (e.key === "n") { e.preventDefault(); openLinkEditor(null); }
+  if (e.key === "/") { e.preventDefault(); if (state.view !== "links") setView("links"); $("#search").focus(); }
+  if (e.key === "n") { e.preventDefault(); if (state.view !== "links") setView("links"); toggleNewMenu(true); }
 });
 
 // ---------------------------------------------------------------- glisser-déposer
@@ -1855,11 +2214,11 @@ const NOT_A_HANDLE = "button, a, input, select, textarea, label, [contenteditabl
 
 $("#link-list").addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !e.isPrimary) return;
-  const row = e.target.closest("[data-code]");
+  const row = e.target.closest("[data-key]");
   if (!row) return;
   const grip = e.target.closest("[data-grip]");
   if (!grip && (e.pointerType !== "mouse" || e.target.closest(NOT_A_HANDLE))) return;
-  dnd.pending = { kind: "links", id: row.dataset.code, x: e.clientX, y: e.clientY, pointerId: e.pointerId, touch: e.pointerType !== "mouse" };
+  dnd.pending = { kind: "links", id: row.dataset.key, x: e.clientX, y: e.clientY, pointerId: e.pointerId, touch: e.pointerType !== "mouse" };
 });
 
 $("#folder-list").addEventListener("pointerdown", (e) => {
@@ -1913,7 +2272,7 @@ function dragStart() {
   window.getSelection?.().removeAllRanges();
   document.body.classList.add("is-dragging");
   for (const id of dnd.ids) {
-    const sel = dnd.kind === "links" ? `[data-code="${CSS.escape(id)}"]` : `[data-drag-folder="${CSS.escape(id)}"]`;
+    const sel = dnd.kind === "links" ? `[data-key="${CSS.escape(id)}"]` : `[data-drag-folder="${CSS.escape(id)}"]`;
     $(sel)?.classList.add("is-dragged");
   }
   const g = document.createElement("div");
@@ -1921,7 +2280,7 @@ function dragStart() {
   g.setAttribute("aria-hidden", "true");
   g.textContent = dnd.kind === "folder"
     ? `Dossier « ${tree.byId.get(p.id)?.name || ""} »`
-    : dnd.ids.length > 1 ? `${dnd.ids.length} liens` : (state.links.find((l) => l.code === p.id)?.title || p.id);
+    : dnd.ids.length > 1 ? `${dnd.ids.length} éléments` : (itemByKey(p.id) ? itemName(itemByKey(p.id)) : p.id);
   document.body.appendChild(g);
   dnd.ghost = g;
   // Mobile : la barre latérale est masquée, on l'ouvre pour montrer les dossiers
@@ -1938,8 +2297,8 @@ function canDropOn(id) {
     const folderId = id === "none" ? null : id;
     if (folderId && !tree.byId.has(folderId)) return false;
     // Inutile de surligner un dossier qui contient déjà tous les liens déplacés
-    return dnd.ids.some((code) => {
-      const l = state.links.find((x) => x.code === code);
+    return dnd.ids.some((key) => {
+      const l = itemByKey(key);
       return l && (folderOf(l)?.id || null) !== folderId;
     });
   }
@@ -2010,12 +2369,12 @@ async function dropOn(id) {
     return;
   }
   const folderId = id === "none" ? null : id;
-  const list = state.links.filter((l) => ids.includes(l.code) && (folderOf(l)?.id || null) !== folderId);
+  const list = allItems().filter((l) => ids.includes(l.key) && (folderOf(l)?.id || null) !== folderId);
   if (!list.length) return;
   try {
-    await bulkUpdate(list, { folderId });
+    await bulkMeta(list, { folderId });
     const where = folderId ? `« ${tree.path(folderId)} »` : "« Sans dossier »";
-    toast(list.length === 1 ? `Lien déplacé dans ${where}.` : `${list.length} liens déplacés dans ${where}.`);
+    toast(list.length === 1 ? `Élément déplacé dans ${where}.` : `${list.length} éléments déplacés dans ${where}.`);
   } catch (err) {
     toast(err.message, "error");
   }

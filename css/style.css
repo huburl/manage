@@ -118,7 +118,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ---------- Formulaires ---------- */
 input[type=text], input[type=search], input[type=password], input[type=number],
-input[type=datetime-local], input[type=url], select, textarea {
+input[type=datetime-local], input[type=url], input[type=email], input[type=tel], input[type=date], select, textarea {
   width: 100%; min-height: 44px; padding: 0.5rem 0.75rem;
   border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--surface); color: var(--ink);
@@ -126,7 +126,7 @@ input[type=datetime-local], input[type=url], select, textarea {
 }
 @media (min-width: 861px) and (pointer: fine) {
   input[type=text], input[type=search], input[type=password], input[type=number],
-  input[type=datetime-local], input[type=url], select, textarea { min-height: 40px; font-size: 15px; }
+  input[type=datetime-local], input[type=url], input[type=email], input[type=tel], input[type=date], select, textarea { min-height: 40px; font-size: 15px; }
 }
 textarea { resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--link); box-shadow: var(--focus); }
@@ -316,9 +316,7 @@ legend { font-weight: 650; padding: 0; margin-bottom: 0.5rem; }
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
 }
-.search { flex: 1; min-width: 0; max-width: 520px; margin-left: auto; }
-.search input { background: var(--surface); }
-.user { position: relative; }
+.user { position: relative; margin-left: auto; }
 .avatar-btn {
   width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line);
   background: var(--link-soft); color: var(--link); font-weight: 700; cursor: pointer; padding: 0; overflow: hidden;
@@ -353,7 +351,7 @@ legend { font-weight: 650; padding: 0; margin-bottom: 0.5rem; }
 
 .tabbar {
   position: fixed; z-index: 30; left: 0; right: 0; bottom: 0;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   height: calc(var(--tabbar) + env(safe-area-inset-bottom, 0)); padding-bottom: env(safe-area-inset-bottom, 0);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -471,18 +469,63 @@ button.ftoggle:hover { color: var(--ink); background: var(--surface-2); }
 .ask-parent select { font-weight: 400; }
 
 /* ---------- Vue liens ---------- */
-.quick { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; }
-@media (min-width: 721px) { .quick { flex-direction: row; } }
-.quick input { min-height: 48px; font-size: 1rem; background: var(--surface); box-shadow: var(--shadow); border-color: transparent; }
-.quick .btn { min-height: 50px; padding: 0 1.3rem; font-size: 1rem; }
-.quick-result {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem;
-  padding: 0.7rem 0.8rem; margin-bottom: 1rem;
-  background: var(--surface); border: 1px solid var(--link); border-radius: var(--radius);
+/* Barre de recherche (en tête de la liste) et filtre par type */
+.searchbar {
+  position: relative; display: flex; align-items: center; margin-bottom: 0.7rem;
 }
+.searchbar > svg { position: absolute; left: 0.9rem; color: var(--ink-2); pointer-events: none; }
+.searchbar input {
+  min-height: 50px; font-size: 1rem; padding-left: 2.75rem; padding-right: 2.6rem;
+  background: var(--surface); box-shadow: var(--shadow); border-color: transparent; border-radius: 12px;
+}
+.searchbar input:focus { border-color: var(--link); }
+.searchbar input::-webkit-search-cancel-button { cursor: pointer; }
+.kbd {
+  position: absolute; right: 0.8rem; font-family: var(--mono); font-size: 0.78rem; color: var(--ink-2);
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 0.4rem; pointer-events: none;
+}
+.searchbar input:focus ~ .kbd, .searchbar input:not(:placeholder-shown) ~ .kbd { display: none; }
+@media (pointer: coarse) { .kbd { display: none; } }
+.type-filter {
+  display: flex; gap: 0.4rem; margin: 0 -1rem 0.2rem; padding: 0 1rem 0.3rem;
+  overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+}
+.type-filter::-webkit-scrollbar { display: none; }
+.type-filter:empty { display: none; }
+.type-filter .chip { flex: none; white-space: nowrap; }
+@media (min-width: 721px) { .type-filter { flex-wrap: wrap; margin: 0 0 0.2rem; padding: 0; overflow: visible; } }
+.chip-type { display: inline-flex; align-items: center; gap: 0.35rem; }
+.chip-type svg { width: 16px; height: 16px; color: var(--tc, var(--ink-2)); }
+.chip-type[aria-pressed=true] svg, .chip-type[aria-checked=true] svg { color: inherit; }
+/* Couleur d'accent par type (pastilles, filtres, menu « Nouveau ») */
+.type-url { --tc: var(--link); }
+.type-bio { --tc: #6b3fa0; }
+.type-wifi { --tc: #0f7b8a; }
+.type-vcard { --tc: #b7791f; }
+.type-event { --tc: var(--visited); }
+.type-email { --tc: #1f4fe0; }
+.type-sms { --tc: var(--ok); }
+.type-geo { --tc: var(--danger); }
+.type-pill {
+  display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.76rem; font-weight: 650;
+  padding: 0.1rem 0.5rem 0.1rem 0.35rem; border-radius: 99px; white-space: nowrap;
+  color: var(--tc); background: color-mix(in srgb, var(--tc) 12%, var(--surface));
+}
+.type-pill svg { width: 14px; height: 14px; }
+.lr-static { font-size: 0.8rem; }
+/* Bouton « Nouveau » et son menu de types */
+.new-wrap { position: relative; display: grid; grid-column: 1 / -1; }
+.new-wrap .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
+.new-menu { min-width: 280px; left: auto; right: 0; }
+@media (max-width: 720px) { .new-menu { left: 0; right: 0; min-width: 0; } }
+.new-menu .new-item { display: flex; align-items: center; gap: 0.7rem; }
+.new-menu .new-item svg { flex: none; width: 22px; height: 22px; color: var(--tc); }
+.new-menu .new-item span { display: grid; line-height: 1.25; }
+.new-menu .new-item small { color: var(--ink-2); font-size: 0.8rem; }
+.new-menu .new-item.type-url { border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0; margin-bottom: 0.25rem; }
 .list-head { display: grid; gap: 0.75rem; margin: 1.3rem 0 0.8rem; }
 .list-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.5rem; }
-.list-tools .btn-primary { grid-column: 1 / -1; }
+.list-tools > .btn-primary { grid-column: 1 / -1; }
 @media (min-width: 721px) {
   .list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; margin-top: 1.5rem; }
   .list-tools { display: flex; flex-wrap: wrap; }
@@ -737,12 +780,6 @@ dialog::backdrop { background: rgb(15 20 28 / 45%); }
 #toast[data-kind=error] { background: var(--danger); color: #fff; }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 
-/* ---------- Raccourci rapide : une ou plusieurs adresses ---------- */
-.quick textarea {
-  flex: 1; min-height: 48px; max-height: 220px; padding: 0.75rem 0.8rem; resize: none;
-  font-size: 1rem; line-height: 1.4; background: var(--surface); box-shadow: var(--shadow); border-color: transparent;
-}
-.quick-result .qr-lines { display: grid; gap: 0.35rem; min-width: 0; }
 
 /* ---------- Onglet Données ---------- */
 .data-intro { color: var(--ink-2); max-width: 62ch; margin-bottom: 1.2rem; }
@@ -798,14 +835,34 @@ dialog::backdrop { background: rgb(15 20 28 / 45%); }
 .copy-line input { flex: 1 1 220px; }
 .select-row-inline { flex-wrap: wrap; }
 .select-row-inline select { flex: 1 1 200px; }
-@media (max-width: 720px) { .quick textarea { min-height: 72px; } }
-/* Mobile : un seul bouton plein par écran (« Raccourcir ») ; « Nouveau lien » passe en contour */
-@media (max-width: 720px) {
-  #view-links .list-tools .btn-primary { background: var(--surface); color: var(--link); border-color: var(--link); }
-}
 
-/* ---------- QR codes Wi-Fi ---------- */
-.wifi-form { max-width: 720px; margin-bottom: 1.75rem; }
+/* ---------- QR codes multi-usages (Wi-Fi, contact, événement, e-mail, SMS, position) ---------- */
+.qd-top { display: flex; align-items: flex-start; gap: 1rem; margin: 0.2rem 0 1rem; }
+.qd-intro { flex: 1; margin: 0; max-width: 64ch; font-size: 0.92rem; }
+/* Aperçu miniature dans l'onglet Contenu : un clic ouvre l'onglet QR code */
+.qd-mini {
+  flex: none; width: 96px; height: 96px; padding: 6px; display: grid; place-items: center; cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); color: var(--ink-2);
+  font-size: 0.7rem; line-height: 1.2; text-align: center;
+}
+.qd-mini:hover { border-color: var(--link); }
+.qd-mini svg { width: 100%; height: 100%; display: block; }
+@media (min-width: 600px) { .qd-mini { width: 112px; height: 112px; } }
+.type-pick { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.9rem; }
+.type-pick[hidden] { display: none; }
+.type-pick .chip[aria-checked=true] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.qd-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 1rem; }
+@media (min-width: 600px) { .qd-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.qd-grid > .full, .qd-grid > .check { grid-column: 1 / -1; }
+.qd-grid > .check { margin: -0.3rem 0 0.6rem; }
+.qd-grid [hidden] { display: none; }
+.qd-grid .field > div { font-weight: 400; }
+.qd-action { margin: -0.3rem 0 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.8rem; }
+.qd-action .btn { display: inline-flex; align-items: center; gap: 0.4rem; border: 1px solid var(--line); }
+.qd-print { align-items: center; margin-bottom: 1rem; }
+.qd-print .check { margin: 0 0.4rem; }
+.qd-org { border-top: 1px solid var(--line); padding-top: 1.1rem; margin-top: 0.4rem; }
+.qd-designer > [hidden] { display: none; }
 .pwd-input { display: flex; gap: 0.4rem; }
 .pwd-input input { flex: 1; min-width: 0; font-family: var(--mono); }
 .pwd-input .btn { flex: none; border: 1px solid var(--line); }
@@ -819,9 +876,5 @@ dialog::backdrop { background: rgb(15 20 28 / 45%); }
   font-size: 0.86rem; max-width: 70ch;
 }
 .wifi-privacy svg { flex: none; margin-top: 1px; color: var(--link); }
-.wifi-form .row-btns { align-items: center; }
-.wifi-form .row-btns .check { margin: 0 0.4rem; }
-.wifi-designer { border-top: 1px solid var(--line); padding-top: 1.5rem; }
 .qrd-empty { color: var(--ink-2); font-size: 0.88rem; text-align: center; max-width: 22ch; margin: 0; }
-.wifi-form .row2 { grid-template-columns: minmax(0, 1fr); gap: 0 1rem; }
-@media (min-width: 600px) { .wifi-form .row2 { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
+

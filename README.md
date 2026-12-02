@@ -14,9 +14,20 @@ Site statique en JavaScript natif (pas de framework, pas de build) + Firebase (A
 ## Fonctionnalités
 
 - **Liens courts modifiables** : code aléatoire ou personnalisé, destination modifiable à tout moment, expiration, limite d’utilisations, mot de passe (destination chiffrée par SHA-256 du code + mot de passe), page d’avertissement, test sans compter de clic.
-- **Mini-page express** : collez plusieurs adresses (une par ligne) dans le champ « Raccourcir » : URLHub crée une page de liens, son adresse `/@…` et un lien court en une seule action.
+- **Une seule liste, typée** (section « Liens ») : liens courts, pages de liens et QR codes multi-usages y sont réunis. Chaque élément affiche son type ; des filtres par type (avec compteurs) s’ajoutent à la **barre de recherche** placée en tête de liste, qui cherche dans le nom, le code, la destination, les notes, les tags et le contenu des QR codes (nom du réseau, contact, lieu…, jamais une clé Wi-Fi). Raccourcis : `/` pour chercher, `n` pour créer. Le bouton « Nouveau » propose tous les types.
 - **QR codes** : formes, couleurs, dégradés, logo, cadres ; exports SVG, PNG (jusqu’à 4096 px) et PDF vectoriel ; test de lecture réel.
-- **QR codes Wi-Fi** (onglet « QR Wi-Fi ») : nom du réseau, sécurité (WPA/WPA2/WPA3, WEP, réseau ouvert), clé, réseau masqué. Le code rejoint le réseau d’un scan avec l’appareil photo d’iOS ou d’Android. Mêmes options de design et d’export que les autres QR codes (modèle « Wi-Fi » inclus), plus une **affichette A5 à imprimer** (nom du réseau, clé en clair seulement si on le demande). Voir « QR codes Wi-Fi et confidentialité » ci-dessous.
+- **QR codes multi-usages** (« Nouveau » → type), enregistrés dans la liste avec dossier, tags et notes, mêmes options de design et d’export que les autres QR codes (un modèle dédié par type) :
+
+  | Type | Contenu encodé | Au scan |
+  |---|---|---|
+  | **Wi-Fi** | `WIFI:T:WPA;S:…;P:…;;` | rejoint le réseau (iOS, Android). Affichette A5 à imprimer. |
+  | **Contact (vCard)** | vCard 3.0 : nom, organisation, fonction, téléphones, e-mail, site, adresse, note | propose d’ajouter le contact. Export `.vcf`. |
+  | **Événement (ICS)** | `BEGIN:VEVENT` : titre, lieu, début/fin (ou journée entière), description, lien | propose d’ajouter à l’agenda. Export `.ics`. |
+  | **E-mail** | `mailto:` avec objet et message | ouvre un e-mail pré-rempli. |
+  | **SMS** | `SMSTO:numéro:message` | ouvre un SMS pré-rempli. |
+  | **Position GPS** | lien Google Maps, Apple Plans, OpenStreetMap ou `geo:` | ouvre le point sur une carte. Coordonnées collées ou extraites d’un lien de carte, ou position actuelle de l’appareil. |
+
+  Ces QR codes sont **statiques** : le contenu est dans le code lui-même, il n’y a ni lien court ni statistiques, et une modification demande de réimprimer. Pour une destination modifiable, utilisez un lien court.
 - **Organisation** : dossiers et **sous-dossiers** (jusqu’à 6 niveaux), tags, recherche, filtres, tris, actions en lot, export CSV.
   - Création d’un dossier ou d’un sous-dossier depuis la barre latérale, depuis le dossier ouvert (« Nouveau sous-dossier ») ou **directement dans l’éditeur de lien** (bouton à côté du choix du dossier : le nouveau dossier est aussitôt sélectionné).
   - **Glisser-déposer** : à la souris, attrapez une ligne de lien et déposez-la sur un dossier (barre latérale, fil d’Ariane ou sous-dossiers affichés au-dessus de la liste). Au doigt, utilisez la poignée ⠿ de la ligne : la barre des dossiers s’ouvre automatiquement. Si le lien fait partie de la sélection, toute la sélection est déplacée. Les dossiers se déplacent de la même façon (souris) ou via « Renommer ou déplacer ». Un dossier replié s’ouvre quand on le survole ; Échap annule.
@@ -58,16 +69,22 @@ Garde-fous :
 - **Service tiers** : la localisation et l’IP passent par `get.geojs.io`, qui voit l’adresse IP du visiteur. Si votre politique de sécurité l’exige, remplacez `geoEndpoint` par un service hébergé dans l’UE (il doit renvoyer du JSON avec CORS et les champs `ip`, `country`, `region`, `city`). Faites valider ce choix par votre DPO.
 - Vous restez responsable du traitement : mentionnez-le dans votre politique de confidentialité.
 
-## QR codes Wi-Fi et confidentialité
+## QR codes multi-usages et confidentialité
 
-Une clé Wi-Fi est une donnée sensible. Le générateur est donc entièrement local :
+Les QR codes sont calculés dans le navigateur. Leur fiche est enregistrée dans `qrcodes/{id}`, **lisible par son seul propriétaire** (jamais par le lecteur public).
 
-- le QR code est calculé dans le navigateur ; **rien n’est écrit dans Firestore**, ni dans `localStorage` ou `sessionStorage` ;
-- le champ de la clé est masqué par défaut, exclu de la saisie automatique, et vidé quand on quitte la page ou qu’on se déconnecte ;
-- sous l’aperçu, le contenu encodé s’affiche avec la clé masquée ;
-- l’affichette passe par un cadre d’impression caché, sans fenêtre ni fichier intermédiaire.
+**Clé Wi-Fi** : c’est une donnée sensible, elle n’est **jamais enregistrée**.
 
-Contrairement aux liens courts, un QR code Wi-Fi est **statique** : il contient directement le nom du réseau et la clé (format `WIFI:T:WPA;S:…;P:…;;`). Il n’y a ni statistiques ni modification possible après impression ; si la clé change, il faut réimprimer. Toute personne qui scanne le code peut lire la clé : réservez-le à un réseau invités isolé du réseau interne, conformément à la politique de sécurité de votre organisation.
+- seuls le nom du réseau, le type de sécurité, l’option « réseau masqué » et le design sont gardés ; les règles Firestore refusent tout champ `password` sur un QR code Wi-Fi ;
+- à la réouverture, la liste signale « Clé non enregistrée » et l’éditeur demande de la ressaisir avant d’afficher, d’exporter ou d’imprimer le code ;
+- le champ est masqué par défaut, exclu de la saisie automatique, et vidé à la fermeture de l’éditeur, à la déconnexion et quand on quitte la page ; la recherche et l’export CSV ne l’utilisent jamais ;
+- sous l’aperçu, le contenu encodé s’affiche avec la clé masquée ; l’affichette passe par un cadre d’impression caché, sans fichier intermédiaire.
+
+Toute personne qui scanne un code Wi-Fi peut lire la clé : réservez-le à un réseau invités isolé du réseau interne, conformément à la politique de sécurité de votre organisation.
+
+**Contacts, événements, e-mails, SMS** : ces contenus peuvent contenir des données personnelles (nom, téléphone, adresse). Ils restent privés dans le compte, mais un code imprimé est lisible par quiconque le scanne : n’y mettez que ce que la personne concernée accepte de diffuser.
+
+**Position actuelle** : le bouton « Utiliser ma position actuelle » interroge la géolocalisation de l’appareil une seule fois, sur clic, et ne transmet rien d’autre que les coordonnées affichées dans le formulaire.
 
 ## Structure
 
@@ -89,7 +106,9 @@ manage/
 │   ├── bio-render.js      # rendu des pages de liens             ⟷ partagé
 │   ├── firebase.js  auth.js  links.js  folders.js  bios.js
 │   ├── qr-render.js  qr-export.js  qr-designer.js  stats.js
-│   ├── wifi.js            # contenu WIFI:, vérifications, affichette (100 % local)
+│   ├── wifi.js            # contenu WIFI:, vérifications, affichette
+│   ├── qrtypes.js         # types de QR multi-usages : champs, vérifications, contenu encodé
+│   ├── qrcodes.js         # Firestore : qrcodes/{id} (privé, sans clé Wi-Fi)
 │   └── app.js             # logique de l’application
 └── icons/
 ```
@@ -136,6 +155,7 @@ Dans le lecteur, `window.READER_BASE = "/-/"` (en tête de `index.html` **et** `
 - `linkMeta/{code}` (**privé**) : `title`, `notes`, `folderId`, `tags`, `destination`, `bioId`, `secretId`, `qr`…
 - `links/{code}/secrets/{sha256}` : destination d’un lien protégé.
 - `links/{code}/clicks/{id}` : `at`, `device`, `source`, `referrer`, `ownerId`, `code`, `purgeAt`, `consent` et, si accepté et activé : `os`, `browser`, `lang`, `screen`, `tz`, `country`, `region`, `city`, `ip` (tronquée), `lat`, `lng`.
+- **`qrcodes/{id}`** (**privé**) : `ownerId`, `type` (`wifi`/`vcard`/`event`/`email`/`sms`/`geo`), `title`, `notes`, `folderId`, `tags`, `data` (champs du type, **jamais de clé Wi-Fi**), `qr` (design), dates. Aucun index composite nécessaire.
 - `bios/{id}` : `ownerId`, `title`, `description`, `avatar`, `theme`, `items`, `published`, **`slug`**, dates.
 - **`bioSlugs/{slug}`** : `{ ownerId, bioId }`, réservation publique de l’adresse `/@slug`.
 
