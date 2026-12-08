@@ -1,6 +1,9 @@
 // Logique de index.html : connexion, tableau de bord, éditeurs.
 import { isConfigured } from "./firebase.js";
-import { watchAuth, signInWithGoogle, logout } from "./auth.js";
+import {
+  watchAuth, signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, authErrorMessage,
+  MIN_PASSWORD_LENGTH, logout,
+} from "./auth.js";
 import {
   watchLinks, linkStatus, isCodeAvailable, createLink, updateLink, duplicateLink,
   bulkUpdate, deleteLinks, fetchClicks, fetchRecentClicks,
@@ -150,6 +153,7 @@ if (!isConfigured) {
   showOnly("login");
   $("#login-error").textContent = "Configuration Firebase manquante : complétez js/firebase-config.js.";
   $("#btn-login").disabled = true;
+  $("#ef-submit").disabled = true;
   drawHeroQr();
 } else {
   watchAuth((user) => {
@@ -161,12 +165,61 @@ if (!isConfigured) {
 $("#btn-login-top").addEventListener("click", () => $("#btn-login").click());
 $("#btn-login").addEventListener("click", async () => {
   $("#login-error").textContent = "";
+  $("#login-info").textContent = "";
   try {
     await signInWithGoogle();
   } catch (err) {
-    $("#login-error").textContent = err.code === "auth/unauthorized-domain"
-      ? "Ce domaine n’est pas autorisé : ajoutez-le dans Firebase → Authentication → Settings → Authorized domains."
-      : "Connexion impossible : " + (err.message || err.code);
+    $("#login-error").textContent = authErrorMessage(err);
+  }
+});
+
+// ---- Connexion par e-mail + mot de passe (connexion, création de compte, mot de passe oublié)
+let emailMode = "signin";
+function setEmailMode(mode) {
+  emailMode = mode;
+  $("#login-error").textContent = "";
+  $("#login-info").textContent = "";
+  $("#ef-name-wrap").hidden = mode !== "signup";
+  $("#ef-pass-wrap").hidden = mode === "reset";
+  $("#ef-pass").setAttribute("autocomplete", mode === "signup" ? "new-password" : "current-password");
+  $("#ef-pass").placeholder = mode === "signup" ? `Mot de passe (${MIN_PASSWORD_LENGTH} caractères min.)` : "Mot de passe";
+  $("#ef-submit").textContent = { signin: "Se connecter", signup: "Créer mon compte", reset: "Recevoir un lien de réinitialisation" }[mode];
+  $("#ef-to-reset").hidden = mode !== "signin";
+  $("#ef-to-signup").hidden = mode === "signup";
+  $("#ef-to-signin").hidden = mode === "signin";
+}
+$$("[data-ef-mode]").forEach((b) => b.addEventListener("click", () => {
+  setEmailMode(b.dataset.efMode);
+  $("#ef-email").focus();
+}));
+$("#email-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#login-error").textContent = "";
+  $("#login-info").textContent = "";
+  const email = $("#ef-email").value.trim();
+  const pass = $("#ef-pass").value;
+  if (!email) { $("#login-error").textContent = "Saisissez votre adresse e-mail."; return; }
+  if (emailMode !== "reset" && !pass) { $("#login-error").textContent = "Saisissez votre mot de passe."; return; }
+  const btn = $("#ef-submit");
+  btn.disabled = true;
+  try {
+    if (emailMode === "signin") await signInWithEmail(email, pass);
+    else if (emailMode === "signup") {
+      await signUpWithEmail(email, pass, $("#ef-name").value);
+      toast("Compte créé. Un e-mail de vérification vous a été envoyé.");
+    } else {
+      await resetPassword(email);
+      $("#login-info").textContent = "Si un compte existe pour cette adresse, un e-mail de réinitialisation vient d’être envoyé.";
+    }
+    $("#ef-pass").value = "";
+  } catch (err) {
+    if (emailMode === "reset" && err.code === "auth/user-not-found") {
+      $("#login-info").textContent = "Si un compte existe pour cette adresse, un e-mail de réinitialisation vient d’être envoyé.";
+    } else {
+      $("#login-error").textContent = authErrorMessage(err);
+    }
+  } finally {
+    btn.disabled = false;
   }
 });
 

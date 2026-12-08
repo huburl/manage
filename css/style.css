@@ -878,3 +878,22 @@ dialog::backdrop { background: rgb(15 20 28 / 45%); }
 .wifi-privacy svg { flex: none; margin-top: 1px; color: var(--link); }
 .qrd-empty { color: var(--ink-2); font-size: 0.88rem; text-align: center; max-width: 22ch; margin: 0; }
 
+
+/* ---------- Connexion par e-mail + mot de passe (accueil) ---------- */
+.land-or { display: flex; align-items: center; gap: 0.75rem; max-width: 420px; margin: 1.4rem 0 1rem; color: var(--stage-ink-2); font-size: 0.88rem; }
+.land-or::before, .land-or::after { content: ""; flex: 1; border-top: 1px solid var(--stage-track); }
+.email-form { display: grid; gap: 0.6rem; max-width: 420px; }
+.email-form input[type=email], .email-form input[type=password], .email-form input[type=text] {
+  background: rgb(255 255 255 / 96%); color: #17183b; border-color: transparent; border-radius: 12px;
+}
+.email-form input::placeholder { color: #5c5f80; }
+.email-form input:focus { box-shadow: 0 0 0 4px var(--rose); }
+.ef-submit {
+  min-height: 48px; border-radius: 999px; font-weight: 700;
+  background: transparent; color: var(--stage-ink); border: 2px solid var(--stage-ink);
+}
+.ef-submit:hover { background: rgb(255 255 255 / 12%); border-color: var(--stage-ink); }
+.ef-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin: 0.1rem 0 0; }
+.ef-link { padding: 0.3rem 0; border: 0; background: none; color: var(--stage-ink); font: inherit; font-size: 0.9rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ef-link[hidden] { display: none; }
+.land-info:not(:empty) { margin: 0.9rem 0 0; max-width: 46ch; padding: 0.55rem 0.8rem; background: rgb(0 0 0 / 22%); border-left: 4px solid #fff; border-radius: 0 8px 8px 0; color: #fff; font-weight: 600; }

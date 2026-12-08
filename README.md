@@ -36,6 +36,8 @@ Site statique en JavaScript natif (pas de framework, pas de build) + Firebase (A
   - **Page complète** à une adresse lisible : `https://huburl.github.io/-/@nom-de-la-page` (adresse proposée à partir du titre, modifiable, réservée par compte). Bouton « Partager », balises de partage, adresse canonique.
   - **Accessible par lien court / QR code** : la page s’affiche directement, sans redirection supplémentaire.
   - **Intégration sur un autre site** : « Partager et intégrer » génère le code `<iframe>` (largeur, hauteur, ajustement automatique de la hauteur, liens dans un nouvel onglet ou la fenêtre parente, fond transparent, coins arrondis) avec un aperçu en direct.
+- **Connexion Google ou e-mail + mot de passe** : création de compte, e-mail de vérification, « mot de passe oublié ».
+- **Liens de `one` et `paste`** : les secrets à usage unique et les pastes sont partagés par des liens courts du lecteur (`/-/CODE`). Ceux d’un compte apparaissent dans la liste avec le tag `one` ou `paste`. Pour un secret, la clé de déchiffrement n’est jamais dans le lien enregistré : elle voyage dans le fragment `#k=…` du lien partagé, que le lecteur recopie à la redirection.
 - **Statistiques** : clics et scans séparés, histogrammes, appareils, provenance ; détail par lien et vue globale.
 - **Collecte détaillée activable** (onglet « Données » de chaque lien, voir ci-dessous).
 - **Page d’accueil** avec schéma interactif, mobile first, mode sombre, installable en PWA.
@@ -128,9 +130,12 @@ Si GitHub refuse le nom de dépôt `-`, il existe une solution de repli. Créez 
 
 ### 2. Firebase (projet `urlhub-f4ef0`)
 
-1. **Authentication → Sign-in method** : activer **Google**.
+1. **Authentication → Sign-in method** : activer **Google** et **Email/Password** (connexion par
+   e-mail et mot de passe, création de compte et « mot de passe oublié » depuis l’accueil). Gardez
+   *Link accounts that use the same email* (réglage par défaut) : une adresse = un seul compte.
 2. **Authentication → Settings → Authorized domains** : ajouter **`huburl.github.io`** (et `localhost` pour les tests).
-3. **Firestore** : déployer les règles et l’index depuis ce dossier :
+3. **Firestore** : déployer les règles et les index depuis ce dossier (fichiers communs aux
+   dépôts `manage`, `one` et `paste` : un seul jeu de règles par projet) :
    ```
    firebase deploy --only firestore:rules,firestore:indexes
    ```
@@ -151,7 +156,7 @@ Dans le lecteur, `window.READER_BASE = "/-/"` (en tête de `index.html` **et** `
 ## Modèle de données
 
 - `users/{uid}` : `folders` (`[{ id, name, color, parentId }]`, `parentId` nul pour un dossier de premier niveau ; 100 dossiers au plus), `updatedAt`. L’arborescence est reconstruite dans le navigateur ; les anciens dossiers sans `parentId` restent au premier niveau, aucune migration ni changement de règles n’est nécessaire.
-- `links/{code}` (**public**, lu par le lecteur) : `ownerId`, `mode` (`url`/`bio`), `destination`, `bioId`, `protected`, `interstitial`, `interstitialText`, `expiresAt`, `maxClicks`, `active`, `clickCount`, `scanCount`, `lastClickAt`, **`collect`** (`{ device, geo, ip, gps }`), `createdAt`, `updatedAt`.
+- `links/{code}` (**public**, lu par le lecteur) : `ownerId`, `mode` (`url`/`bio`), `destination`, `bioId`, `protected`, `interstitial`, `interstitialText`, `expiresAt`, `maxClicks`, `active`, `clickCount`, `scanCount`, `lastClickAt`, **`collect`** (`{ device, geo, ip, gps }`), `createdAt`, `updatedAt` ; pour un lien créé par `one` ou `paste` : `origin` (`one`/`paste`), et, s’il a été créé sans compte, `purgeAt` puis `claimToken` une fois rattaché à un compte.
 - `linkMeta/{code}` (**privé**) : `title`, `notes`, `folderId`, `tags`, `destination`, `bioId`, `secretId`, `qr`…
 - `links/{code}/secrets/{sha256}` : destination d’un lien protégé.
 - `links/{code}/clicks/{id}` : `at`, `device`, `source`, `referrer`, `ownerId`, `code`, `purgeAt`, `consent` et, si accepté et activé : `os`, `browser`, `lang`, `screen`, `tz`, `country`, `region`, `city`, `ip` (tronquée), `lat`, `lng`.

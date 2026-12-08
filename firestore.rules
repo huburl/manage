@@ -1,17 +1,116 @@
 rules_version = '2';
 
-// URLHub — règles de sécurité Firestore.
-// Principes :
-//  - les données d'organisation (noms, notes, dossiers, tags, réglages QR) ne sont lisibles que par leur propriétaire ;
-//  - le document public d'un lien n'est lisible QUE s'il est actif, non expiré et sous sa limite d'utilisations ;
-//  - un lien protégé n'expose sa destination que via un document dont l'identifiant dépend du mot de passe ;
-//  - un visiteur anonyme ne peut qu'incrémenter de 1 un compteur et ajouter une ligne d'historique strictement contrôlée.
+// huburl — règles de sécurité Firestore, communes aux QUATRE dépôts qui partagent ce même
+// projet Firebase : « manage » et « - » (liens courts, QR codes, pages de liens), ainsi que
+// « one » (secrets à usage unique) et « paste » (pastebin) ci-dessous.
+//
+// FICHIER PARTAGÉ : Firestore n'applique qu'un seul jeu de règles par projet. Ce fichier est
+// donc un SURENSEMBLE complet, identique dans les quatre dépôts ; déployez-le depuis n'importe
+// lequel d'entre eux (`firebase deploy --only firestore:rules`) après l'avoir tenu à jour ici.
+//
+// Principes génériques (repris dans chaque section) :
+//  - les données d'organisation d'un compte ne sont lisibles que par leur propriétaire ;
+//  - un document public n'est lisible QUE s'il est actif, non expiré et non déjà consommé ;
+//  - un élément protégé par mot de passe n'expose son contenu que via un document dont
+//    l'identifiant dépend du mot de passe (SHA-256), jamais en clair dans le document public ;
+//  - un visiteur anonyme ne peut qu'incrémenter de 1 un compteur, ou déclencher la destruction
+//    d'un élément à usage unique — jamais lire les données privées d'un compte ;
+//  - « one » et « paste » sont utilisables SANS compte : l'élément (et son lien court) est alors
+//    créé avec ownerId == null et une expiration d'au plus 5 jours (ANONYMOUS_DAYS), puis
+//    effacé par la GitHub Action « purge-anonymous » ; il peut être RATTACHÉ à un compte
+//    (« claim ») par celui qui détient le jeton de rattachement généré à sa création.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() {
       return request.auth != null;
     }
+
+    function optString(v, max) {
+      return v == null || (v is string && v.size() <= max);
+    }
+
+    function optNum(v, lo, hi) {
+      return v == null || ((v is float || v is int) && v >= lo && v <= hi);
+    }
+
+    // ================================================================================
+    // Mode sans compte (« one », « paste ») et rattachement à un compte
+    // ================================================================================
+
+    // Durée de vie maximale d'un élément créé sans compte (= appSettings.anonymousRetentionDays).
+    // Une marge d'une heure absorbe le décalage d'horloge du navigateur.
+    function anonDeadline() {
+      return request.time + duration.value(5, 'd') + duration.value(1, 'h');
+    }
+
+    function validAnonExpiry(d) {
+      return d.expiresAt is timestamp && d.expiresAt <= anonDeadline()
+        && d.purgeAt is timestamp && d.purgeAt <= anonDeadline();
+    }
+
+    function claimPath(t) {
+      return /databases/$(database)/documents/claims/$(t);
+    }
+
+    // Rattachement : un compte connecté devient propriétaire d'un élément créé sans compte, en
+    // présentant le jeton de rattachement (`claimToken`) généré à la création et gardé dans le
+    // sessionStorage du navigateur créateur. Le document claims/{jeton} doit viser cet élément
+    // et être supprimé dans la même écriture groupée (jeton à usage unique).
+    function isClaim(kind, key, value) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let t = after.get('claimToken', null);
+      return signedIn()
+        && before.get('ownerId', null) == null
+        && after.ownerId == request.auth.uid
+        && after.diff(before).affectedKeys().hasOnly(['ownerId', 'claimToken'])
+        && t is string && t.matches('^[A-Za-z0-9]{32,64}$')
+        && exists(claimPath(t))
+        && get(claimPath(t)).data.kind == kind
+        && get(claimPath(t)).data[key] == value
+        && !existsAfter(claimPath(t));
+    }
+
+    // Seules ces adresses peuvent être la destination d'un lien court créé sans compte (pas de
+    // redirection ouverte vers un site tiers). ⚠️ À adapter si oneUrl / pasteUrl changent.
+    function isHuburlTarget(url, origin) {
+      return url is string && (
+        (origin == 'one' && url.matches('^https://huburl[.]github[.]io/one/[?]s=[A-Za-z0-9]{16,40}$'))
+        || (origin == 'paste' && url.matches('^https://huburl[.]github[.]io/paste/[?]p=[A-Za-z0-9]{16,40}$')));
+    }
+
+    // Élément créé dans CETTE écriture groupée, sans propriétaire
+    function isNewAnon(p) {
+      return !exists(p) && existsAfter(p) && getAfter(p).data.ownerId == null;
+    }
+
+    match /claims/{token} {
+      // Jamais lisible : le jeton est la seule preuve de création.
+      allow get, list: if false;
+      allow create: if token.matches('^[A-Za-z0-9]{32,64}$')
+        && request.resource.data.keys().hasOnly(['kind', 'targetId', 'linkCode', 'createdAt', 'purgeAt'])
+        && request.resource.data.kind in ['one', 'paste']
+        && request.resource.data.targetId is string
+        && request.resource.data.targetId.matches('^[A-Za-z0-9]{16,40}$')
+        && (request.resource.data.linkCode == null
+            || (request.resource.data.linkCode is string
+                && isNewAnon(/databases/$(database)/documents/links/$(request.resource.data.linkCode))))
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.purgeAt is timestamp
+        && request.resource.data.purgeAt <= anonDeadline()
+        // Créé en même temps que l'élément visé, jamais après coup (sinon quiconque reçoit un
+        // lien pourrait s'approprier l'élément).
+        && ((request.resource.data.kind == 'one'
+              && isNewAnon(/databases/$(database)/documents/secrets/$(request.resource.data.targetId)))
+            || (request.resource.data.kind == 'paste'
+              && isNewAnon(/databases/$(database)/documents/pastes/$(request.resource.data.targetId))));
+      allow delete: if signedIn();
+    }
+
+    // ================================================================================
+    // huburl/manage + huburl/- : liens courts, QR codes, pages de liens
+    // ================================================================================
 
     function linkPath(code) {
       return /databases/$(database)/documents/links/$(code);
@@ -33,10 +132,6 @@ service cloud.firestore {
       );
     }
 
-    function optString(v, max) {
-      return v == null || (v is string && v.size() <= max);
-    }
-
     // Champs d'un document public de lien écrit par son propriétaire
     // Collecte détaillée activée par le propriétaire (chaque option est un booléen)
     function validCollect(c) {
@@ -46,11 +141,34 @@ service cloud.firestore {
         && c.get('ip', false) is bool && c.get('gps', false) is bool);
     }
 
+    // Lien court créé SANS compte par « one » ou « paste » : vers ces applications uniquement,
+    // sans option, sans collecte détaillée, et expirant au plus tard dans 5 jours.
+    function isAnonLink(d) {
+      return d.ownerId == null
+        && d.get('origin', null) in ['one', 'paste']
+        && d.mode == 'url'
+        && isHuburlTarget(d.destination, d.origin)
+        && d.bioId == null
+        && d.protected == false
+        && d.interstitial == false
+        && d.maxClicks == null
+        && d.active == true
+        && d.get('claimToken', null) == null
+        && (d.get('collect', null) == null || (d.collect.get('device', false) == false
+            && d.collect.get('geo', false) == false && d.collect.get('ip', false) == false
+            && d.collect.get('gps', false) == false))
+        && validAnonExpiry(d)
+        && d.createdAt == request.time;
+    }
+
     function validLink(d) {
       return d.keys().hasOnly(['ownerId', 'mode', 'destination', 'bioId', 'protected', 'interstitial',
           'interstitialText', 'expiresAt', 'maxClicks', 'active', 'clickCount', 'scanCount',
-          'lastClickAt', 'collect', 'createdAt', 'updatedAt'])
+          'lastClickAt', 'collect', 'origin', 'claimToken', 'purgeAt', 'createdAt', 'updatedAt'])
         && validCollect(d.get('collect', null))
+        // Lien court généré par « one » ou « paste »
+        && (d.get('origin', null) == null || d.origin in ['one', 'paste'])
+        && (d.get('purgeAt', null) == null || d.purgeAt is timestamp)
         && d.mode in ['url', 'bio']
         && optString(d.destination, 2048)
         && optString(d.bioId, 64)
@@ -96,9 +214,9 @@ service cloud.firestore {
         || isLive(resource.data);
       allow list: if signedIn() && resource.data.ownerId == request.auth.uid;
 
-      allow create: if signedIn()
-        && code.matches('^[A-Za-z0-9_-]{3,32}$')
-        && request.resource.data.ownerId == request.auth.uid
+      allow create: if code.matches('^[A-Za-z0-9_-]{3,32}$')
+        && ((signedIn() && request.resource.data.ownerId == request.auth.uid)
+            || isAnonLink(request.resource.data))
         && validLink(request.resource.data)
         && request.resource.data.clickCount == 0
         && request.resource.data.scanCount == 0;
@@ -111,7 +229,9 @@ service cloud.firestore {
           // Le propriétaire peut remettre les compteurs à zéro, pas les gonfler
           && (request.resource.data.clickCount == resource.data.get('clickCount', 0) || request.resource.data.clickCount == 0)
           && (request.resource.data.scanCount == resource.data.get('scanCount', 0) || request.resource.data.scanCount == 0)
-        ) || isPublicHit();
+        ) || isPublicHit()
+        // Rattachement à un compte d'un lien court créé sans compte
+        || isClaim(resource.data.get('origin', ''), 'linkCode', code);
 
       allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
 
@@ -145,10 +265,6 @@ service cloud.firestore {
         allow read, delete: if ownsLink(code);
         allow update: if false;
       }
-    }
-
-    function optNum(v, lo, hi) {
-      return v == null || ((v is float || v is int) && v >= lo && v <= hi);
     }
 
     function validClick(d, c0) {
@@ -280,6 +396,172 @@ service cloud.firestore {
         && request.resource.data.ownerId == request.auth.uid
         && (getAfter(/databases/$(database)/documents/bios/$(request.resource.data.bioId)).data.ownerId == request.auth.uid);
       allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // ================================================================================
+    // huburl/one : mots de passe et secrets à usage unique (chiffrés de bout en bout)
+    // ================================================================================
+    // secrets/{id}     document public mais entièrement chiffré côté navigateur (AES-GCM) :
+    //                  Firestore ne voit jamais le contenu en clair, ni la clé de déchiffrement
+    //                  (elle ne voyage que dans le fragment de l'URL). « Vivant » jusqu'à la
+    //                  première lecture (qui le supprime aussitôt) ou son expiration.
+    // secretMeta/{id}  suivi privé, facultatif (créé seulement si l'auteur était connecté) :
+    //                  une étiquette et un statut, jamais le contenu.
+
+    function isLiveSecret(d) {
+      return d.get('expiresAt', null) == null || request.time < d.expiresAt;
+    }
+
+    function validSecret(d) {
+      return d.keys().hasOnly(['ownerId', 'ciphertext', 'iv', 'hasPassphrase', 'expiresAt', 'purgeAt',
+          'claimToken', 'createdAt'])
+        && (d.ownerId == null || d.ownerId is string)
+        && d.ciphertext is string && d.ciphertext.size() <= 200000
+        && d.iv is string && d.iv.size() <= 40
+        && d.hasPassphrase is bool
+        && (d.expiresAt == null || d.expiresAt is timestamp)
+        && (d.purgeAt == null || d.purgeAt is timestamp);
+    }
+
+    function isSecretMetaOwner(id) {
+      let p = /databases/$(database)/documents/secretMeta/$(id);
+      return signedIn() && exists(p) && get(p).data.ownerId == request.auth.uid;
+    }
+
+    match /secrets/{id} {
+      allow get: if resource == null || isLiveSecret(resource.data);
+      allow list: if false;
+      allow create: if id.matches('^[A-Za-z0-9]{16,40}$')
+        && ((request.resource.data.ownerId == null && validAnonExpiry(request.resource.data))
+            || (signedIn() && request.resource.data.ownerId == request.auth.uid))
+        && request.resource.data.get('claimToken', null) == null
+        && validSecret(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      // Seule modification possible : le rattachement à un compte d'un secret créé sans compte.
+      allow update: if isClaim('one', 'targetId', id);
+      // Destruction après lecture (par le lecteur) ou révocation manuelle (par le créateur).
+      allow delete: if resource == null || isLiveSecret(resource.data) || isSecretMetaOwner(id);
+    }
+
+    match /secretMeta/{id} {
+      allow read: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && validSecretMeta(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      // Un visiteur anonyme ne peut faire qu'une seule chose : poser l'horodatage de lecture,
+      // et seulement si le secret public correspondant vient d'être supprimé (lu puis détruit).
+      allow update: if (signedIn() && resource.data.ownerId == request.auth.uid
+            && request.resource.data.ownerId == resource.data.ownerId
+            && validSecretMeta(request.resource.data))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['burnedAt'])
+            && resource.data.get('burnedAt', null) == null
+            && request.resource.data.burnedAt == request.time
+            && !existsAfter(/databases/$(database)/documents/secrets/$(id)));
+
+      function validSecretMeta(d) {
+        return d.keys().hasOnly(['ownerId', 'label', 'hasPassphrase', 'expiresAt', 'burnedAt', 'linkCode', 'createdAt'])
+          && optString(d.get('label', null), 120)
+          && optString(d.get('linkCode', null), 32)
+          && d.hasPassphrase is bool
+          && (d.expiresAt == null || d.expiresAt is timestamp)
+          && (d.get('burnedAt', null) == null || d.burnedAt is timestamp);
+      }
+    }
+
+    // ================================================================================
+    // huburl/paste : pastebin (contenu public par défaut, comme un pastebin classique)
+    // ================================================================================
+    // pastes/{id}  document public : titre et contenu (ou, s'il est protégé par mot de passe,
+    //              un indicateur seulement — le contenu vit alors dans la sous-collection
+    //              `secrets`, comme pour les liens protégés de huburl/manage).
+
+    function isLivePaste(d) {
+      return d.get('active', true) == true
+        && d.get('burnedAt', null) == null
+        && (d.get('expiresAt', null) == null || request.time < d.expiresAt);
+    }
+
+    function isPasteOwner(d) {
+      return signedIn() && d.ownerId == request.auth.uid;
+    }
+
+    function validPaste(d) {
+      // Remarque : le hachage d'un éventuel mot de passe (secretId) n'est JAMAIS stocké dans ce
+      // document public — il serait alors lisible par n'importe quel visiteur et permettrait une
+      // attaque hors ligne. Il n'est donc connu que de la sous-collection `secrets` ci-dessous.
+      return d.keys().hasOnly(['ownerId', 'title', 'content', 'protected', 'language',
+          'burnAfterRead', 'active', 'views', 'expiresAt', 'purgeAt', 'burnedAt', 'claimToken',
+          'linkCode', 'createdAt', 'updatedAt'])
+        && optString(d.get('linkCode', null), 32)
+        && (d.ownerId == null || d.ownerId is string)
+        && optString(d.get('title', null), 120)
+        && d.protected is bool
+        && (d.protected == true ? d.get('content', null) == null : optString(d.get('content', null), 400000))
+        && optString(d.get('language', null), 30)
+        && d.burnAfterRead is bool
+        && d.active is bool
+        && d.views is int && d.views >= 0
+        && (d.expiresAt == null || d.expiresAt is timestamp)
+        && (d.get('burnedAt', null) == null || d.burnedAt is timestamp);
+    }
+
+    // Passage d'un visiteur : +1 vue, et pour un paste à lecture unique, destruction immédiate.
+    function isPasteHit() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let v0 = before.get('views', 0);
+      return isLivePaste(before)
+        && ((!before.burnAfterRead
+              && after.diff(before).affectedKeys().hasOnly(['views'])
+              && after.views == v0 + 1)
+            || (before.burnAfterRead
+              && after.diff(before).affectedKeys().hasOnly(['views', 'burnedAt'])
+              && after.views == v0 + 1
+              && after.burnedAt == request.time));
+    }
+
+    match /pastes/{id} {
+      allow get: if resource == null || isLivePaste(resource.data) || isPasteOwner(resource.data);
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if id.matches('^[A-Za-z0-9_-]{16,40}$')
+        && ((request.resource.data.ownerId == null && validAnonExpiry(request.resource.data))
+            || (signedIn() && request.resource.data.ownerId == request.auth.uid))
+        && request.resource.data.get('claimToken', null) == null
+        && validPaste(request.resource.data)
+        && request.resource.data.views == 0
+        && request.resource.data.get('burnedAt', null) == null
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if (isPasteOwner(resource.data)
+            && request.resource.data.ownerId == resource.data.ownerId
+            && validPaste(request.resource.data))
+          || isPasteHit()
+          // Rattachement à un compte d'un paste créé sans compte
+          || isClaim('paste', 'targetId', id);
+
+      allow delete: if isPasteOwner(resource.data);
+
+      // Contenu d'un paste protégé par mot de passe : identifiant = SHA-256(id + mot de passe),
+      // exactement comme pour un lien protégé de huburl/manage. Lecture directe uniquement.
+      match /secrets/{secretId} {
+        allow get: if isLivePaste(get(/databases/$(database)/documents/pastes/$(id)).data)
+          || isPasteOwner(get(/databases/$(database)/documents/pastes/$(id)).data);
+        allow list: if false;
+        // Création : dans la même écriture groupée que le paste (getAfter), par son propriétaire
+        // ou, pour un paste créé sans compte, uniquement au moment de sa création.
+        allow create: if (isPasteOwner(getAfter(/databases/$(database)/documents/pastes/$(id)).data)
+            || isNewAnon(/databases/$(database)/documents/pastes/$(id)))
+          && secretId.matches('^[0-9a-f]{64}$')
+          && request.resource.data.keys().hasOnly(['content'])
+          && optString(request.resource.data.content, 400000);
+        allow update: if isPasteOwner(get(/databases/$(database)/documents/pastes/$(id)).data)
+          && secretId.matches('^[0-9a-f]{64}$')
+          && request.resource.data.keys().hasOnly(['content'])
+          && optString(request.resource.data.content, 400000);
+        allow delete: if isPasteOwner(get(/databases/$(database)/documents/pastes/$(id)).data);
+      }
     }
   }
 }
